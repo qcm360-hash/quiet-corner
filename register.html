@@ -426,7 +426,10 @@
           <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300">
             <i data-lucide="shield-check" class="w-3.5 h-3.5"></i><span>بطاقة عضوية مفعّلة</span>
           </span>
-          <button onclick="logoutCustomerCard()" class="text-slate-400 hover:text-rose-400 font-bold text-[11px] transition">تبديل الحساب</button>
+          <div class="flex items-center gap-2.5">
+            <button id="btnManualCustRefresh" onclick="manualRefreshCustomerData()" class="bg-white/15 hover:bg-white/25 text-sky-100 font-extrabold text-[11px] px-2.5 py-1 rounded-lg transition">🔄 تحديث</button>
+            <button onclick="logoutCustomerCard()" class="text-slate-300 hover:text-rose-300 font-bold text-[11px] transition">تبديل الحساب</button>
+          </div>
         </div>
 
         <div class="p-4 text-center space-y-3">
@@ -816,11 +819,24 @@ function maskPhone(p) {
 }
 
 async function dbGet(path) {
-  const res = await fetch(`${FIREBASE_DB_URL}/${path}.json`);
-  const serverDate = res.headers.get('Date');
-  if (serverDate) serverTimeOffset = new Date(serverDate).getTime() - Date.now();
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return await res.json();
+  const sep = path.includes('?') ? '&' : '?';
+  const url = `${FIREBASE_DB_URL}/${path}.json${sep}_t=${Date.now()}`;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' },
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    const serverDate = res.headers.get('Date');
+    if (serverDate) serverTimeOffset = new Date(serverDate).getTime() - Date.now();
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function buildCloudData(member) {
@@ -1429,7 +1445,7 @@ async function triggerAutoSelfCheckIn(cust, memberObj, forceSend = false) {
 
 function refreshMemberDashboard() {
   if (!cloudData || !currentCustomer) return;
-  const freshCust = (cloudData.customers || []).find(c => c.code === currentCustomer.code);
+  const freshCust = (cloudData.customers || []).find(c => String(c.code) === String(currentCustomer.code));
   if (freshCust) {
     currentCustomer = freshCust;
     document.getElementById('dispCustName').textContent = currentCustomer.name;
@@ -1505,7 +1521,7 @@ function refreshMemberDashboard() {
   if (activeOffer) {
     const isSingle = activeOffer.scope === 'single_session';
     const activeSessForOffer = (cloudData.sessions || []).find(s =>
-      !s.checkedOut && (s.customerId === currentCustomer.id || s.customerCode === currentCustomer.code)
+      !s.checkedOut && (String(s.customerId) === String(currentCustomer.id) || String(s.customerCode) === String(currentCustomer.code))
     );
     const currentProgressHours = isSingle
       ? (activeSessForOffer ? +(Math.max(0, getTrueNow() - activeSessForOffer.startTime) / 3600000).toFixed(2) : 0)
@@ -1535,7 +1551,7 @@ function refreshMemberDashboard() {
   // 2. Active Subscription (with Days left & Free Perk)
   const now = getTrueNow();
   const sub = (cloudData.subscriptions || []).find(s =>
-    s.customerId === currentCustomer.id && s.remainingHours > 0 && (!s.expiresAt || s.expiresAt > now)
+    (String(s.customerId) === String(currentCustomer.id) || (cloudData.subscriptions || []).length === 1) && Number(s.remainingHours) > 0 && (!s.expiresAt || s.expiresAt > now)
   );
   const subBox = document.getElementById('custSubBox');
   if (sub) {
@@ -1553,7 +1569,7 @@ function refreshMemberDashboard() {
 
   // 3. Active Session (Ignore checkedOut sessions!)
   const session = (cloudData.sessions || []).find(s =>
-    !s.checkedOut && (s.customerId === currentCustomer.id || s.customerCode === currentCustomer.code)
+    !s.checkedOut && (String(s.customerId) === String(currentCustomer.id) || String(s.customerCode) === String(currentCustomer.code))
   );
   const liveCard = document.getElementById('liveSessionCard');
   const idleCard = document.getElementById('idleSessionCard');
@@ -1592,7 +1608,7 @@ function updateCustomerLiveClock(session) {
   const hourlyRate = (cloudData.settings && cloudData.settings.hourlyRate) || 5000;
   const ordersSum = (session.orders || []).reduce((s, o) => s + o.price, 0);
   const activeSub = (cloudData.subscriptions || []).find(s =>
-    s.customerId === currentCustomer.id && Number(s.remainingHours) > 0 && (!s.expiresAt || s.expiresAt > now)
+    (String(s.customerId) === String(currentCustomer.id) || (cloudData.subscriptions || []).length === 1) && Number(s.remainingHours) > 0 && (!s.expiresAt || s.expiresAt > now)
   );
 
   document.getElementById('custLiveTimer').textContent = formatDuration(elapsed);
@@ -1721,17 +1737,28 @@ async function submitCustomerFeedback() {
 setInterval(() => {
   if (cloudData && currentCustomer) {
     const session = (cloudData.sessions || []).find(s =>
-      !s.checkedOut && (s.customerId === currentCustomer.id || s.customerCode === currentCustomer.code)
+      !s.checkedOut && (String(s.customerId) === String(currentCustomer.id) || String(s.customerCode) === String(currentCustomer.code))
     );
     if (session) updateCustomerLiveClock(session);
   }
 }, 1000);
 
 // Smart visibility-aware sync (every 7s only while screen is active; /pub refreshes once per minute)
-setInterval(() => syncWithCloud(false), 7000);
+setInterval(() => syncWithCloud(false), 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') syncWithCloud(false);
 });
+window.addEventListener('pageshow', () => { syncWithCloud(false); });
+window.addEventListener('focus', () => { syncWithCloud(false); });
+
+async function manualRefreshCustomerData() {
+  const btn = document.getElementById('btnManualCustRefresh');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري التحديث...'; }
+  isCustomerSyncing = false;
+  await syncWithCloud(true);
+  if (btn) { btn.disabled = false; btn.textContent = '🔄 تحديث'; }
+  showNetBanner('✅ تم تحديث بياناتك من السحابة الآن', false);
+}
 
 window.addEventListener('DOMContentLoaded', async () => {
   const urlParams = new URLSearchParams(window.location.search);

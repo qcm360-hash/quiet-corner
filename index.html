@@ -3368,7 +3368,7 @@ function payCustomerDebt(custId) {
   appState.daily.unshift({
     id: Date.now() + Math.floor(Math.random() * 1000),
     date: formatDateTime12(now),
-    isoDate: new Date(now).toISOString().slice(0, 10),
+    isoDate: getLocalIsoDate(now),
     type: 'تسديد ذمة',
     title: `تسديد ذمة - ${cust.name} (متبقي: ${formatMoney(cust.debtBalance)})`,
     amount: actualPay
@@ -3879,7 +3879,7 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
       id: dailyTxId,
       sessionId: session.id,
       date: formatDateTime12(now),
-      isoDate: new Date(now).toISOString().slice(0, 10),
+      isoDate: getLocalIsoDate(now),
       type: 'جلسة دراسة',
       title: `${session.customerName} - ${note}${discountSuffix}`,
       amount: grandTotal
@@ -4053,6 +4053,7 @@ function startSessionForCustomer(customer, seat = '', peopleCount = null) {
     orders: [],
     checkedOut: false
   });
+  mirrorSingleCustomer(customer);
   pushStateToCloud();
   renderAll();
 }
@@ -4247,6 +4248,8 @@ function addProductToSession(sessionId, productId) {
     time: formatTime12(getTrueNow(), false)
   });
   decrementProductStock(prod.id);
+  const apCust = (appState.customers || []).find(c => c.id === session.customerId);
+  if (apCust) mirrorSingleCustomer(apCust);
   pushStateToCloud();
   updateModalSessionLiveNumbers();
   renderLiveSessions();
@@ -4257,6 +4260,8 @@ function removeOrderFromSession(sessionId, orderIdx) {
   const session = appState.sessions.find(s => s.id === sessionId);
   if (!session) return;
   session.orders.splice(orderIdx, 1);
+  const ordCust = (appState.customers || []).find(c => c.id === session.customerId);
+  if (ordCust) mirrorSingleCustomer(ordCust);
   pushStateToCloud();
   updateModalSessionLiveNumbers();
   renderLiveSessions();
@@ -4268,6 +4273,8 @@ function adjustActiveSessionPeople(delta) {
   if (!session) return;
   const current = Math.max(1, parseInt(session.peopleCount, 10) || 1);
   session.peopleCount = Math.min(30, Math.max(1, current + delta));
+  const pplCust = (appState.customers || []).find(c => c.id === session.customerId);
+  if (pplCust) mirrorSingleCustomer(pplCust);
   updateModalSessionLiveNumbers();
   renderLiveSessions();
   pushStateToCloud();
@@ -4351,6 +4358,8 @@ function checkoutSession(mode) {
 
   const effectiveMode = (mode === 'cash' && getActiveCustomerSub(session.customerId)) ? 'sub' : mode;
   finalizeCustomerSessionCheckout(session, effectiveMode);
+  const coCust = (appState.customers || []).find(c => c.id === session.customerId);
+  if (coCust) mirrorSingleCustomer(coCust);
   SoundFX.scanCheckOut();
   closeModal('sessionDetailModal');
   pushStateToCloud();
@@ -4375,6 +4384,8 @@ function deleteActiveSessionMistake(event, sessionId) {
     closeModal('sessionDetailModal');
     selectedSessionId = null;
   }
+  const dmCust = (appState.customers || []).find(c => c.id === session.customerId);
+  if (dmCust) mirrorSingleCustomer(dmCust);
   SoundFX.remove();
   pushStateToCloud();
   renderAll();
@@ -5115,7 +5126,7 @@ function exportCustomersToExcel() {
   });
 
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'الزبائن_والباركود');
-  const todayStr = new Date(now).toISOString().slice(0, 10);
+  const todayStr = getLocalIsoDate(now);
   XLSX.writeFile(wb, `الزبائن_والباركود_${todayStr}.xlsx`);
 }
 
@@ -5265,7 +5276,7 @@ function confirmNewSubscription() {
   appState.daily.unshift({
     id: Date.now() + 1,
     date: formatDateTime12(now),
-    isoDate: new Date(now).toISOString().slice(0, 10),
+    isoDate: getLocalIsoDate(now),
     type: 'اشتراك باقة',
     title: `${cust.name} - ${pkg.name}${isShared ? ' [مشتركة 👥]' : ''} (${days} يوم)`,
     amount: pkg.price
@@ -6562,7 +6573,7 @@ function confirmAndArchiveDailyReport() {
 
 function checkAutoClosePreviousDay() {
   const now = getTrueNow();
-  const todayIso = new Date(now).toISOString().slice(0, 10);
+  const todayIso = getLocalIsoDate(now);
   appState.closedDays = appState.closedDays || [];
   const closedIsoSet = new Set(appState.closedDays.map(r => r.isoDate));
 
@@ -6594,7 +6605,7 @@ function checkAutoClosePreviousDay() {
     const hasOldCards = (appState.sessions || []).some(s => {
       const refTime = s.endTime || s.startTime;
       if (!refTime) return false;
-      return new Date(refTime).toISOString().slice(0, 10) < todayIso;
+      return getLocalIsoDate(refTime) < todayIso;
     });
     if (hasOldCards) {
       resetLiveBoardForNewDay();
@@ -7061,10 +7072,14 @@ function deleteSystemUser(id) {
 // ==================== MASTER RENDER & LIVE TICK ====================
 function renderLiveSessions() {
   const now = getTrueNow();
-  const todayIso = new Date(now).toISOString().slice(0, 10);
-  const todayRevenue = (appState.daily || [])
+  const todayIso = getLocalIsoDate(now);
+  const todayGrossRev = (appState.daily || [])
     .filter(d => isOpenTodayItem(d, todayIso))
     .reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const todayOpenWd = (appState.withdrawals || [])
+    .filter(w => isOpenTodayItem(w, todayIso) && w.source === 'today')
+    .reduce((s, w) => s + (Number(w.amount) || 0), 0);
+  const todayRevenue = todayGrossRev - todayOpenWd;
 
   const activeSessions = appState.sessions.filter(s => !s.checkedOut);
   const activeSubsCount = (appState.subscriptions || []).filter(s =>
@@ -7380,7 +7395,7 @@ function deleteShopWithdrawal(wdId) {
 function renderCashboxTab() {
   appState.withdrawals = appState.withdrawals || [];
   const now = getTrueNow();
-  const todayIso = new Date(now).toISOString().slice(0, 10);
+  const todayIso = getLocalIsoDate(now);
   const monthKey = todayIso.slice(0, 7);
 
   const allDaily = appState.daily || [];
@@ -7706,8 +7721,8 @@ let currentShiftExpected = 0;
 function openShiftHandoverModal() {
   if (!canWrite(false)) return;
   const todayIso = getLocalIsoDate(getTrueNow());
-  const todayIncome = (appState.daily || []).filter(d => d.isoDate === todayIso || (!d.isoDate && d.date && d.date.includes(new Date(getTrueNow()).toLocaleDateString('ar-SY')))).reduce((s, d) => s + (Number(d.amount) || 0), 0);
-  const todayWd = (appState.withdrawals || []).filter(w => w.source === 'today' && w.isoDate === todayIso).reduce((s, w) => s + (Number(w.amount) || 0), 0);
+  const todayIncome = (appState.daily || []).filter(d => isOpenTodayItem(d, todayIso)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const todayWd = (appState.withdrawals || []).filter(w => isOpenTodayItem(w, todayIso) && w.source === 'today').reduce((s, w) => s + (Number(w.amount) || 0), 0);
   currentShiftExpected = Math.max(0, todayIncome - todayWd);
   document.getElementById('shiftExpectedCash').textContent = `${currentShiftExpected.toLocaleString()} ل.س`;
   document.getElementById('shiftActualCashInput').value = '';
