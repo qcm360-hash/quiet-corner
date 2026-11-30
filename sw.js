@@ -1,4 +1,4 @@
-const QC_CACHE = 'qc-customer-pwa-v2';
+const QC_CACHE = 'qc-customer-pwa-v3';
 const APP_SHELL = ['./register.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {

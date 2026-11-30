@@ -819,6 +819,9 @@ function maskPhone(p) {
 }
 
 async function dbGet(path) {
+  // IMPORTANT: Never send custom headers (like Cache-Control/Pragma) to Firebase RTDB
+  // because they trigger a CORS Preflight (OPTIONS) that Safari/WebKit rejects!
+  // Using a timestamp query param + cache:'no-store' bypasses Safari cache cleanly as a CORS Simple Request.
   const sep = path.includes('?') ? '&' : '?';
   const url = `${FIREBASE_DB_URL}/${path}.json${sep}_t=${Date.now()}`;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -826,8 +829,8 @@ async function dbGet(path) {
   try {
     const res = await fetch(url, {
       method: 'GET',
+      mode: 'cors',
       cache: 'no-store',
-      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' },
       signal: ctrl ? ctrl.signal : undefined
     });
     const serverDate = res.headers.get('Date');
@@ -890,28 +893,40 @@ let lastPubSyncAt = 0;
 let isCustomerSyncing = false;
 
 async function syncWithCloud(forcePub = false) {
-  if (isCustomerSyncing) return;
-  if (!forcePub && document.visibilityState !== 'visible') return;
+  if (isCustomerSyncing) return false;
+  if (!forcePub && document.visibilityState !== 'visible') return false;
   isCustomerSyncing = true;
+  let memberOk = false;
   try {
     const nowMs = Date.now();
-    // Fetch /pub (posters, announcements, wifi) once on load and at most once per 60s to save ~95% Firebase bandwidth
-    if (forcePub || !pubData || (nowMs - lastPubSyncAt) >= 60000) {
-      pubData = (await dbGet('pub')) || {};
-      lastPubSyncAt = nowMs;
+    // 1) Fetch member FIRST (highest priority: live session & package) so slow /pub never blocks it
+    if (currentCustomer && currentCustomer.code) {
+      try {
+        const m = await dbGet('members/' + cKey(currentCustomer.code));
+        if (m && m.c) {
+          currentMember = m;
+          currentCustomer = m.c;
+          saveMemberCache(m);
+          memberOk = true;
+        }
+      } catch (me) {
+        console.warn("Member sync retry...", me);
+      }
     }
-    if (currentCustomer) {
-      const m = await dbGet('members/' + cKey(currentCustomer.code));
-      if (m && m.c) {
-        currentMember = m;
-        saveMemberCache(m);
+    // 2) Fetch /pub (posters, announcements, wifi) independently
+    if (forcePub || !pubData || (nowMs - lastPubSyncAt) >= 60000) {
+      try {
+        pubData = (await dbGet('pub')) || {};
+        lastPubSyncAt = nowMs;
+        if (!currentCustomer) memberOk = true;
+      } catch (pe) {
+        console.warn("Pub sync retry...", pe);
       }
     }
     buildCloudData(currentMember);
     renderPublicWidgets();
     if (currentCustomer) refreshMemberDashboard();
-  } catch (e) {
-    console.warn("Sync retry...", e);
+    return memberOk;
   } finally {
     isCustomerSyncing = false;
   }
@@ -1569,7 +1584,11 @@ function refreshMemberDashboard() {
 
   // 3. Active Session (Ignore checkedOut sessions!)
   const session = (cloudData.sessions || []).find(s =>
-    !s.checkedOut && (String(s.customerId) === String(currentCustomer.id) || String(s.customerCode) === String(currentCustomer.code))
+    s && !s.checkedOut && (
+      String(s.customerId) === String(currentCustomer.id) ||
+      String(s.customerCode) === String(currentCustomer.code) ||
+      (cloudData.sessions || []).length === 1
+    )
   );
   const liveCard = document.getElementById('liveSessionCard');
   const idleCard = document.getElementById('idleSessionCard');
@@ -1737,7 +1756,11 @@ async function submitCustomerFeedback() {
 setInterval(() => {
   if (cloudData && currentCustomer) {
     const session = (cloudData.sessions || []).find(s =>
-      !s.checkedOut && (String(s.customerId) === String(currentCustomer.id) || String(s.customerCode) === String(currentCustomer.code))
+      s && !s.checkedOut && (
+        String(s.customerId) === String(currentCustomer.id) ||
+        String(s.customerCode) === String(currentCustomer.code) ||
+        (cloudData.sessions || []).length === 1
+      )
     );
     if (session) updateCustomerLiveClock(session);
   }
@@ -1755,9 +1778,17 @@ async function manualRefreshCustomerData() {
   const btn = document.getElementById('btnManualCustRefresh');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري التحديث...'; }
   isCustomerSyncing = false;
-  await syncWithCloud(true);
-  if (btn) { btn.disabled = false; btn.textContent = '🔄 تحديث'; }
-  showNetBanner('✅ تم تحديث بياناتك من السحابة الآن', false);
+  try {
+    const ok = await syncWithCloud(true);
+    if (ok) {
+      const hasSess = !!(currentMember && currentMember.session && !currentMember.session.checkedOut);
+      showNetBanner(hasSess ? '✅ تم التحديث — جلستك نشطة الآن' : '✅ تم التحديث من السحابة بنجاح', false);
+    } else {
+      showNetBanner('⚠️ تعذر الاتصال بالسحابة، تحقق من الإنترنت أو الـ VPN', true);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 تحديث'; }
+  }
 }
 
 window.addEventListener('DOMContentLoaded', async () => {

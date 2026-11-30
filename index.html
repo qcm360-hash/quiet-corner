@@ -706,7 +706,8 @@
                 <button type="button" onclick="const q=document.getElementById('posQuickAddQty'); q.value=(parseInt(q.value)||1)+1;" class="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 font-black text-slate-700">+</button>
               </div>
             </div>
-            <div id="posProductsGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5"></div>
+            <div id="posCategoryTabs" class="flex flex-wrap items-center gap-1.5"></div>
+            <div id="posProductsGrid" class="space-y-3"></div>
           </div>
         </div>
 
@@ -1210,7 +1211,7 @@
             </select>
             <button onclick="addProductItem()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold py-2 px-4 rounded-xl text-sm">➕ إضافة منتج</button>
           </div>
-          <div id="productsAdminList" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-2"></div>
+          <div id="productsAdminList" class="space-y-4 pt-2"></div>
         </div>
 
         <!-- Users & Permissions Management -->
@@ -1385,7 +1386,8 @@
           <input id="modalProductsSearchInput" type="text" oninput="renderModalProductsButtons()" placeholder="🔍 ابحث عن مشروب أو خدمة..."
             class="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold w-48 sm:w-56 focus:outline-none focus:ring-2 focus:ring-sky-500">
         </div>
-        <div id="modalProductsButtons" class="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-40 overflow-y-auto"></div>
+        <div id="modalProductsCategoryTabs" class="flex flex-wrap items-center gap-1 mb-2"></div>
+        <div id="modalProductsButtons" class="space-y-2.5 max-h-52 overflow-y-auto pr-0.5"></div>
       </div>
 
       <!-- Added Items List -->
@@ -1609,7 +1611,7 @@
           <input id="editProdStock" type="number" min="0" placeholder="غير محدود" class="w-full px-3.5 py-2.5 border rounded-xl text-sm font-bold">
         </div>
         <div>
-          <label class="block text-xs font-extrabold text-slate-600 mb-1">الأيقونة</label>
+          <label class="block text-xs font-extrabold text-slate-600 mb-1">القسم / التصنيف (للفرز التلقائي)</label>
           <select id="editProdIcon" class="w-full px-3.5 py-2.5 border rounded-xl text-sm font-bold">
             <option value="☕">☕ قهوة / مشروب ساخن</option>
             <option value="🥤">🥤 عصير / مشروب بارد</option>
@@ -1986,14 +1988,68 @@ let appState = {
     { id: 2, name: "باقة 25 ساعة", hours: 25, durationDays: 30, price: 100000, freePerk: "قهوة مجانية كل زيارة" }
   ],
   products: [
-    { id: 1, name: "قهوة تركية", price: 4000, icon: "☕" },
-    { id: 2, name: "نسكافيه", price: 5000, icon: "☕" },
-    { id: 3, name: "شاي", price: 3000, icon: "☕" },
-    { id: 4, name: "متة", price: 5000, icon: "🥤" },
-    { id: 5, name: "طباعة ورقة A4", price: 1000, icon: "🖨️" },
-    { id: 6, name: "كرواسون", price: 6000, icon: "🥐" }
+    { id: 1, name: "قهوة تركية", price: 4000, icon: "☕", category: "hot" },
+    { id: 2, name: "نسكافيه", price: 5000, icon: "☕", category: "hot" },
+    { id: 3, name: "شاي", price: 3000, icon: "☕", category: "hot" },
+    { id: 4, name: "متة", price: 5000, icon: "☕", category: "hot" },
+    { id: 5, name: "طباعة ورقة A4", price: 1000, icon: "🖨️", category: "printing" },
+    { id: 6, name: "كرواسون", price: 6000, icon: "🥐", category: "snacks" }
   ]
 };
+
+
+const PRODUCT_CATEGORIES = [
+  { id: 'hot', label: 'مشروبات ساخنة', shortLabel: 'ساخن', icon: '☕', badgeCls: 'bg-amber-50 text-amber-800 border-amber-200', headerCls: 'bg-amber-50/90 text-amber-900 border-amber-200' },
+  { id: 'cold', label: 'مشروبات باردة', shortLabel: 'بارد', icon: '🥤', badgeCls: 'bg-sky-50 text-sky-800 border-sky-200', headerCls: 'bg-sky-50/90 text-sky-900 border-sky-200' },
+  { id: 'snacks', label: 'سناك وحلويات', shortLabel: 'سناك', icon: '🥐', badgeCls: 'bg-orange-50 text-orange-800 border-orange-200', headerCls: 'bg-orange-50/90 text-orange-900 border-orange-200' },
+  { id: 'printing', label: 'طباعة وتصوير', shortLabel: 'طباعة', icon: '🖨️', badgeCls: 'bg-indigo-50 text-indigo-800 border-indigo-200', headerCls: 'bg-indigo-50/90 text-indigo-900 border-indigo-200' },
+  { id: 'services', label: 'خدمات إضافية', shortLabel: 'خدمات', icon: '⚡', badgeCls: 'bg-emerald-50 text-emerald-800 border-emerald-200', headerCls: 'bg-emerald-50/90 text-emerald-900 border-emerald-200' }
+];
+const ICON_TO_CAT = { '☕': 'hot', '🥤': 'cold', '🥐': 'snacks', '🖨️': 'printing', '⚡': 'services' };
+let posActiveCategory = 'all';
+let modalActiveCategory = 'all';
+let hallActiveCategory = 'all';
+
+function getProductCategory(p) {
+  if (!p) return 'services';
+  if (p.category && PRODUCT_CATEGORIES.some(c => c.id === p.category)) return p.category;
+  const name = String(p.name || '').toLowerCase();
+  const coldKw = ['بارد', 'ايس', 'آيس', 'مثلج', 'عصير', 'كوكتيل', 'سموزي', 'سموذي', 'ميلك شيك', 'بيبسي', 'كولا', 'سفن', 'ميرندا', 'ماء', 'مياه', 'ميه', 'موهيتو', 'فريز', 'ليموناضة', 'ice', 'cold', 'juice', 'cola', 'pepsi', 'water', 'mojito', 'frappe'];
+  const hotKw = ['قهوة', 'شاي', 'نسكافيه', 'كابتشينو', 'لاتيه', 'اسبريسو', 'إسبريسو', 'متة', 'زهورات', 'سحلب', 'كاكاو', 'هوت', 'موكا', 'ميلو', 'بابونج', 'كمون', 'زنجبيل', 'coffee', 'tea', 'latte', 'espresso', 'hot'];
+  const printKw = ['طباعة', 'تصوير', 'ورقة', 'ورق', 'ملون', 'سكانر', 'تغليف', 'سلك', 'print', 'copy', 'a4', 'a3'];
+  const snackKw = ['كرواسون', 'سناك', 'بسكويت', 'شوكولا', 'كيك', 'دونات', 'شيبس', 'سندويش', 'سندويشة', 'معجنات', 'فطيرة', 'كوكيز', 'معمول', 'بسكوت', 'snack', 'cake', 'chips', 'croissant'];
+  if (coldKw.some(k => name.includes(k))) return 'cold';
+  if (printKw.some(k => name.includes(k))) return 'printing';
+  if (snackKw.some(k => name.includes(k))) return 'snacks';
+  if (p.icon && ICON_TO_CAT[p.icon]) {
+    if (p.icon === '🥤' && hotKw.some(k => name.includes(k))) return 'hot';
+    return ICON_TO_CAT[p.icon];
+  }
+  if (hotKw.some(k => name.includes(k))) return 'hot';
+  return 'services';
+}
+
+function getCategoryMeta(catId) {
+  return PRODUCT_CATEGORIES.find(c => c.id === catId) || PRODUCT_CATEGORIES[PRODUCT_CATEGORIES.length - 1];
+}
+
+function buildCategoryFilterPillsHtml(activeCat, onClickFnName, productsList) {
+  const counts = {};
+  (productsList || []).forEach(p => {
+    const cid = getProductCategory(p);
+    counts[cid] = (counts[cid] || 0) + 1;
+  });
+  const total = (productsList || []).length;
+  const allActive = activeCat === 'all';
+  let html = `<button type="button" onclick="${onClickFnName}('all')" class="px-3 py-1.5 rounded-xl text-xs font-black border transition shrink-0 ${allActive ? 'bg-slate-800 text-white border-slate-800 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">الكل (${total})</button>`;
+  PRODUCT_CATEGORIES.forEach(cat => {
+    const cnt = counts[cat.id] || 0;
+    if (cnt === 0 && activeCat !== cat.id) return;
+    const isAct = activeCat === cat.id;
+    html += `<button type="button" onclick="${onClickFnName}('${cat.id}')" class="px-3 py-1.5 rounded-xl text-xs font-extrabold border transition shrink-0 ${isAct ? 'bg-sky-600 text-white border-sky-600 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-50'}">${cat.icon} ${cat.shortLabel} <span class="opacity-75">(${cnt})</span></button>`;
+  });
+  return html;
+}
 
 function normalizeSyrianPhone(raw) {
   let s = String(raw || '').trim()
@@ -4160,19 +4216,46 @@ function openSessionDetail(sessionId) {
   openModal('sessionDetailModal');
 }
 
+function setModalProductCategory(catId) {
+  modalActiveCategory = catId || 'all';
+  renderModalProductsButtons();
+}
+
 function renderModalProductsButtons() {
   if (!selectedSessionId) return;
+  const allProds = appState.products || [];
+  const tabsEl = document.getElementById('modalProductsCategoryTabs');
+  if (tabsEl) tabsEl.innerHTML = buildCategoryFilterPillsHtml(modalActiveCategory, 'setModalProductCategory', allProds);
+
   const q = (document.getElementById('modalProductsSearchInput')?.value || '').trim().toLowerCase();
-  const filtered = (appState.products || []).filter(p => (p.name || '').toLowerCase().includes(q));
+  const filtered = allProds.filter(p => {
+    const matchSearch = !q || (p.name || '').toLowerCase().includes(q);
+    const matchCat = modalActiveCategory === 'all' || getProductCategory(p) === modalActiveCategory;
+    return matchSearch && matchCat;
+  });
   const box = document.getElementById('modalProductsButtons');
   if (!box) return;
-  box.innerHTML = filtered.map(p => `
+  const renderBtn = (p) => `
     <button onclick="addProductToSession(${selectedSessionId}, ${p.id})"
       class="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50 text-xs font-bold transition">
       <span>${p.icon} ${p.name}</span>
       <span class="text-sky-600">${p.price.toLocaleString()}</span>
-    </button>
-  `).join('') || '<p class="col-span-full text-center text-xs text-slate-400 py-3 font-bold">لا يوجد منتج مطابق للبحث</p>';
+    </button>`;
+  if (filtered.length === 0) {
+    box.innerHTML = '<p class="text-center text-xs text-slate-400 py-3 font-bold">لا يوجد منتج مطابق للبحث</p>';
+  } else if (modalActiveCategory === 'all') {
+    box.innerHTML = PRODUCT_CATEGORIES.map(cat => {
+      const items = filtered.filter(p => getProductCategory(p) === cat.id);
+      if (items.length === 0) return '';
+      return `
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-black px-2.5 py-1 rounded-lg border ${cat.headerCls} inline-flex items-center gap-1">${cat.icon} ${cat.label} (${items.length})</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${items.map(renderBtn).join('')}</div>
+        </div>`;
+    }).join('');
+  } else {
+    box.innerHTML = `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${filtered.map(renderBtn).join('')}</div>`;
+  }
 }
 
 function toggleEditStartTimeBox() {
@@ -4729,14 +4812,8 @@ function renderHallTab() {
               <input id="hallProductsSearchInput" type="text" oninput="renderHallProductsGrid()" placeholder="🔍 ابحث عن منتج أو خدمة..."
                 class="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold w-48 sm:w-56 focus:outline-none focus:ring-2 focus:ring-amber-500">
             </div>
-            <div id="hallProductsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto">
-              ${appState.products.map(p => `
-                <button onclick="addProductToHall(${p.id})" class="p-2.5 rounded-xl border hover:border-amber-400 hover:bg-amber-50 text-xs font-bold flex justify-between items-center transition">
-                  <span>${p.icon} ${p.name}</span>
-                  <span class="text-amber-700">${p.price.toLocaleString()}</span>
-                </button>
-              `).join('')}
-            </div>
+            <div id="hallProductsCategoryTabs" class="flex flex-wrap items-center gap-1 mb-2">${buildCategoryFilterPillsHtml(hallActiveCategory, 'setHallProductCategory', appState.products || [])}</div>
+            <div id="hallProductsGrid" class="space-y-2.5 max-h-56 overflow-y-auto pr-0.5">${buildHallProductsGridHtml()}</div>
           </div>
 
           <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2">
@@ -4894,17 +4971,44 @@ function onHallDiscountInputChange() {
   }
 }
 
-function renderHallProductsGrid() {
+function setHallProductCategory(catId) {
+  hallActiveCategory = catId || 'all';
+  renderHallProductsGrid();
+}
+
+function buildHallProductsGridHtml() {
   const q = (document.getElementById('hallProductsSearchInput')?.value || '').trim().toLowerCase();
-  const filtered = (appState.products || []).filter(p => (p.name || '').toLowerCase().includes(q));
-  const box = document.getElementById('hallProductsGrid');
-  if (!box) return;
-  box.innerHTML = filtered.map(p => `
+  const filtered = (appState.products || []).filter(p => {
+    const matchSearch = !q || (p.name || '').toLowerCase().includes(q);
+    const matchCat = hallActiveCategory === 'all' || getProductCategory(p) === hallActiveCategory;
+    return matchSearch && matchCat;
+  });
+  const renderBtn = (p) => `
     <button onclick="addProductToHall(${p.id})" class="p-2.5 rounded-xl border hover:border-amber-400 hover:bg-amber-50 text-xs font-bold flex justify-between items-center transition">
       <span>${p.icon} ${p.name}</span>
       <span class="text-amber-700">${p.price.toLocaleString()}</span>
-    </button>
-  `).join('') || '<p class="col-span-full text-center text-xs text-slate-400 py-3 font-bold">لا يوجد منتج مطابق للبحث</p>';
+    </button>`;
+  if (filtered.length === 0) return '<p class="text-center text-xs text-slate-400 py-3 font-bold">لا يوجد منتج مطابق للبحث</p>';
+  if (hallActiveCategory === 'all') {
+    return PRODUCT_CATEGORIES.map(cat => {
+      const items = filtered.filter(p => getProductCategory(p) === cat.id);
+      if (items.length === 0) return '';
+      return `
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-black px-2.5 py-1 rounded-lg border ${cat.headerCls} inline-flex items-center gap-1">${cat.icon} ${cat.label} (${items.length})</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${items.map(renderBtn).join('')}</div>
+        </div>`;
+    }).join('');
+  }
+  return `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${filtered.map(renderBtn).join('')}</div>`;
+}
+
+function renderHallProductsGrid() {
+  const tabsEl = document.getElementById('hallProductsCategoryTabs');
+  if (tabsEl) tabsEl.innerHTML = buildCategoryFilterPillsHtml(hallActiveCategory, 'setHallProductCategory', appState.products || []);
+  const box = document.getElementById('hallProductsGrid');
+  if (!box) return;
+  box.innerHTML = buildHallProductsGridHtml();
 }
 
 function toggleEditHallStartTimeBox() {
@@ -5641,12 +5745,24 @@ function renderLoyalty() {
 // ==================== QUICK POS ====================
 let lastQuickPosSale = null;
 
+function setPosCategory(catId) {
+  posActiveCategory = catId || 'all';
+  renderQuickPos();
+}
+
 function renderQuickPos() {
+  const allProds = appState.products || [];
+  const tabsEl = document.getElementById('posCategoryTabs');
+  if (tabsEl) tabsEl.innerHTML = buildCategoryFilterPillsHtml(posActiveCategory, 'setPosCategory', allProds);
+
   const posQ = (document.getElementById('posProductsSearchInput')?.value || '').trim().toLowerCase();
-  const filteredProds = (appState.products || []).filter(p =>
-    !posQ || (p.name || '').toLowerCase().includes(posQ) || String(p.price || '').includes(posQ)
-  );
-  document.getElementById('posProductsGrid').innerHTML = filteredProds.map(p => {
+  const filteredProds = allProds.filter(p => {
+    const matchSearch = !posQ || (p.name || '').toLowerCase().includes(posQ) || String(p.price || '').includes(posQ);
+    const matchCat = posActiveCategory === 'all' || getProductCategory(p) === posActiveCategory;
+    return matchSearch && matchCat;
+  });
+
+  const renderCard = (p) => {
     const inCart = posCart.find(c => c.id === p.id);
     const inCartQty = inCart ? (Number(inCart.qty) || 1) : 0;
     return `
@@ -5657,7 +5773,27 @@ function renderQuickPos() {
       <div class="text-xs font-black text-sky-600">${p.price.toLocaleString()} ل.س</div>
       ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<div class="text-[10px] font-black ${Number(p.stock) <= 5 ? 'text-rose-600' : 'text-slate-400'}">📦 المتبقي: ${p.stock}</div>` : ''}
     </div>`;
-  }).join('') || '<div class="col-span-full bg-white p-8 rounded-2xl border border-dashed border-slate-300 text-center text-xs font-bold text-slate-400">🔍 لا يوجد منتج مطابق للبحث</div>';
+  };
+
+  const gridEl = document.getElementById('posProductsGrid');
+  if (filteredProds.length === 0) {
+    gridEl.innerHTML = '<div class="bg-white p-8 rounded-2xl border border-dashed border-slate-300 text-center text-xs font-bold text-slate-400">🔍 لا يوجد منتج مطابق للبحث</div>';
+  } else if (posActiveCategory === 'all') {
+    gridEl.innerHTML = PRODUCT_CATEGORIES.map(cat => {
+      const items = filteredProds.filter(p => getProductCategory(p) === cat.id);
+      if (items.length === 0) return '';
+      return `
+        <div class="space-y-2">
+          <div class="flex items-center justify-between px-3 py-1.5 rounded-xl border ${cat.headerCls}">
+            <span class="text-xs font-black">${cat.icon} ${cat.label}</span>
+            <span class="text-[10px] font-black opacity-75">${items.length} صنف</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">${items.map(renderCard).join('')}</div>
+        </div>`;
+    }).join('');
+  } else {
+    gridEl.innerHTML = `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">${filteredProds.map(renderCard).join('')}</div>`;
+  }
 
   const total = posCart.reduce((s, item) => s + (Number(item.price) * (Number(item.qty) || 1)), 0);
   const totalQty = posCart.reduce((s, item) => s + (Number(item.qty) || 1), 0);
@@ -6876,27 +7012,41 @@ function renderSettingsTab() {
     </div>
   `).join('');
 
-  document.getElementById('productsAdminList').innerHTML = appState.products.map((p, idx) => `
-    <div class="p-3 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-2.5">
-      <div class="flex items-start justify-between gap-2">
-        <div>
-          <span class="inline-block bg-slate-200 text-slate-700 font-mono text-[10px] font-black px-1.5 py-0.5 rounded ml-1">#${idx + 1}</span>
-          <span class="font-bold text-sm text-slate-800">${p.icon} ${p.name}</span>
-          <p class="text-xs text-emerald-600 font-extrabold mt-0.5">${p.price.toLocaleString()} ل.س ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<span class="mr-1 px-1.5 py-0.5 rounded text-[10px] ${Number(p.stock) <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'}">📦 ${p.stock}</span>` : ''}</p>
+  const indexedProds = (appState.products || []).map((p, idx) => ({ p, idx, catId: getProductCategory(p) }));
+  document.getElementById('productsAdminList').innerHTML = PRODUCT_CATEGORIES.map(cat => {
+    const group = indexedProds.filter(item => item.catId === cat.id);
+    if (group.length === 0) return '';
+    return `
+      <div class="space-y-2">
+        <div class="flex items-center justify-between px-3 py-1.5 rounded-xl border ${cat.headerCls}">
+          <span class="text-xs font-black">${cat.icon} ${cat.label}</span>
+          <span class="text-[11px] font-extrabold opacity-80">${group.length} صنف</span>
         </div>
-        <div class="flex items-center gap-1 shrink-0">
-          <button onclick="moveProductItem(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="تقديم للأعلى / اليمين"
-            class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-sky-50 disabled:opacity-30 text-xs font-black">⬆️</button>
-          <button onclick="moveProductItem(${idx}, 1)" ${idx === appState.products.length - 1 ? 'disabled' : ''} title="تأخير للأسفل / اليسار"
-            class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-sky-50 disabled:opacity-30 text-xs font-black">⬇️</button>
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+          ${group.map(({ p, idx }) => `
+            <div class="p-3 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <span class="inline-block bg-slate-200 text-slate-700 font-mono text-[10px] font-black px-1.5 py-0.5 rounded ml-1">#${idx + 1}</span>
+                  <span class="font-bold text-sm text-slate-800">${p.icon} ${p.name}</span>
+                  <p class="text-xs text-emerald-600 font-extrabold mt-0.5">${p.price.toLocaleString()} ل.س ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<span class="mr-1 px-1.5 py-0.5 rounded text-[10px] ${Number(p.stock) <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'}">📦 ${p.stock}</span>` : ''}</p>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button onclick="moveProductItem(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="تقديم للأعلى / اليمين"
+                    class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-sky-50 disabled:opacity-30 text-xs font-black">⬆️</button>
+                  <button onclick="moveProductItem(${idx}, 1)" ${idx === appState.products.length - 1 ? 'disabled' : ''} title="تأخير للأسفل / اليسار"
+                    class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-sky-50 disabled:opacity-30 text-xs font-black">⬇️</button>
+                </div>
+              </div>
+              <div class="flex items-center justify-end gap-1.5 border-t border-slate-200/70 pt-2">
+                <button onclick="openEditProductModal(${p.id})" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold px-2.5 py-1 rounded-lg text-xs">✏️ تعديل</button>
+                <button onclick="deleteProductItem(${p.id})" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-2.5 py-1 rounded-lg text-xs">🗑️ حذف</button>
+              </div>
+            </div>
+          `).join('')}
         </div>
-      </div>
-      <div class="flex items-center justify-end gap-1.5 border-t border-slate-200/70 pt-2">
-        <button onclick="openEditProductModal(${p.id})" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold px-2.5 py-1 rounded-lg text-xs">✏️ تعديل</button>
-        <button onclick="deleteProductItem(${p.id})" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-2.5 py-1 rounded-lg text-xs">🗑️ حذف</button>
-      </div>
-    </div>
-  `).join('');
+      </div>`;
+  }).join('') || '<p class="text-center text-xs text-slate-400 py-4 font-bold">لا توجد منتجات مضافة بعد</p>';
 
   const roleLabels = {
     admin: { text: 'مدير كامل', cls: 'bg-emerald-100 text-emerald-800' },
@@ -6966,12 +7116,14 @@ function addProductItem() {
   const rawStock = (document.getElementById('prodStockInput')?.value || '').trim();
   const stock = rawStock === '' ? null : Math.max(0, Number(rawStock) || 0);
   if (!name || price <= 0) return alert('أدخل اسم المنتج وسعره');
-  appState.products.push({ id: Date.now(), name, price, icon, stock });
+  const category = ICON_TO_CAT[icon] || 'services';
+  appState.products.push({ id: Date.now(), name, price, icon, category, stock });
   document.getElementById('prodNameInput').value = '';
   document.getElementById('prodPriceInput').value = '';
   if (document.getElementById('prodStockInput')) document.getElementById('prodStockInput').value = '';
   pushStateToCloud();
   renderSettingsTab();
+  renderQuickPos();
 }
 
 function moveProductItem(index, delta) {
@@ -6993,7 +7145,7 @@ function openEditProductModal(id) {
   document.getElementById('editProdId').value = p.id;
   document.getElementById('editProdName').value = p.name;
   document.getElementById('editProdPrice').value = p.price;
-  document.getElementById('editProdIcon').value = p.icon || '☕';
+  document.getElementById('editProdIcon').value = getCategoryMeta(getProductCategory(p)).icon;
   if (document.getElementById('editProdStock')) document.getElementById('editProdStock').value = (p.stock !== undefined && p.stock !== null) ? p.stock : '';
   openModal('editProductModal');
 }
@@ -7010,6 +7162,7 @@ function saveEditedProduct() {
   p.name = name;
   p.price = price;
   p.icon = icon;
+  p.category = ICON_TO_CAT[icon] || 'services';
   const rawStock = (document.getElementById('editProdStock')?.value || '').trim();
   p.stock = rawStock === '' ? null : Math.max(0, Number(rawStock) || 0);
   closeModal('editProductModal');
