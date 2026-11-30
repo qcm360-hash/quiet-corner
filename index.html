@@ -1585,9 +1585,12 @@
           </div>
         </div>
       </div>
-      <div class="flex justify-end gap-2 pt-2 border-t">
-        <button onclick="closeModal('editCustomerModal')" class="px-4 py-2 rounded-xl text-sm font-bold text-slate-500">إلغاء</button>
-        <button onclick="saveEditedCustomer()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold px-5 py-2 rounded-xl text-sm shadow">💾 حفظ التعديلات</button>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+        <button type="button" id="btnVerifySingleCustomerCloud" onclick="forceSyncAndVerifyCustomerCloud()" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-extrabold px-3 py-2 rounded-xl text-xs transition">☁️ رفع وفحص سحابي</button>
+        <div class="flex gap-2">
+          <button onclick="closeModal('editCustomerModal')" class="px-4 py-2 rounded-xl text-sm font-bold text-slate-500">إلغاء</button>
+          <button onclick="saveEditedCustomer()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold px-5 py-2 rounded-xl text-sm shadow">💾 حفظ التعديلات</button>
+        </div>
       </div>
     </div>
   </div>
@@ -2640,9 +2643,9 @@ async function mirrorSingleCustomer(c, oldPhone = null) {
 
 // Publishes ONLY what customers are allowed to see, to /pub, /members, /phones, /counter
 async function mirrorPublic(force) {
-  if (mirrorBusy) { mirrorQueued = mirrorQueued || !!force; return; }
+  if (mirrorBusy) { mirrorQueued = mirrorQueued || !!force; return { ok: false, busy: true, error: 'busy' }; }
   const token = await fbToken();
-  if (!token) return;
+  if (!token) return { ok: false, noToken: true, error: 'NO_TOKEN' };
   mirrorBusy = true;
   try {
     const s = appState, now = Date.now(), upd = {}, newM = {}, newP = {};
@@ -2694,7 +2697,7 @@ async function mirrorPublic(force) {
     if (force || mirrorCache.counter !== nextCounter) upd['counter'] = nextCounter;
 
     const keys = Object.keys(upd);
-    if (keys.length === 0) return;
+    if (keys.length === 0) return { ok: true, written: 0, failed: 0 };
 
     let r = await fetch(await fbUrl(''), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(upd) });
     if (r.status === 401) {
@@ -2703,11 +2706,14 @@ async function mirrorPublic(force) {
     }
     if (r.ok) {
       mirrorCache = { m: newM, p: newP, pub: pubJson, counter: nextCounter };
+      return { ok: true, written: keys.length, failed: 0 };
     } else if (r.status === 401 && (!fbAuth || !fbAuth.refreshToken)) {
       showFbAuth(true);
+      return { ok: false, error: 'HTTP 401', written: 0, failed: keys.length };
     } else {
       // Fallback: if root PATCH is rejected by Firebase rules (403/400), write each child path individually!
       console.warn('mirrorPublic root PATCH failed (' + r.status + '), falling back to per-path writes...');
+      let written = 0, failed = 0, lastErr = 'HTTP ' + r.status;
       for (const path of keys) {
         try {
           const val = upd[path];
@@ -2715,6 +2721,7 @@ async function mirrorPublic(force) {
           const opts = val === null ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) };
           const sr = await fetch(await fbUrl(path), opts);
           if (sr.ok) {
+            written++;
             if (path === 'pub') mirrorCache.pub = pubJson;
             else if (path === 'counter') mirrorCache.counter = nextCounter;
             else if (path.startsWith('members/')) {
@@ -2726,11 +2733,21 @@ async function mirrorPublic(force) {
               if (val === null) delete mirrorCache.p[pk];
               else mirrorCache.p[pk] = newP[pk];
             }
+          } else {
+            failed++;
+            lastErr = `${path}: HTTP ${sr.status}`;
           }
-        } catch (se) {}
+        } catch (se) {
+          failed++;
+          lastErr = String(se.message || se);
+        }
       }
+      return { ok: failed === 0, written, failed, error: failed > 0 ? lastErr : null };
     }
-  } catch (e) { console.warn('mirror failed', e); }
+  } catch (e) {
+    console.warn('mirror failed', e);
+    return { ok: false, error: String(e.message || e), written: 0, failed: 1 };
+  }
   finally {
     mirrorBusy = false;
     if (mirrorQueued !== null) { const f = mirrorQueued; mirrorQueued = null; mirrorPublic(f); }
@@ -5156,14 +5173,25 @@ async function repairAndMirrorAllCustomers() {
         s.customerName = cust.name;
       }
     });
+    const tok = await fbToken(true);
+    if (!tok) {
+      showFbAuth(true);
+      alert('⚠️ جلسة السحابة (Firebase) غير مفتوحة! يرجى تسجيل الدخول للسحابة أولاً ثم إعادة الضغط على زر المزامنة.');
+      return;
+    }
     await pushStateToCloud(true);
-    await mirrorPublic(true);
+    const mRes = await mirrorPublic(true);
     renderAll();
-    SoundFX.success();
-    let msg = `✅ تمت مزامنة وإصلاح جميع بطاقات الزبائن (${(appState.customers || []).length} زبون) مع السحابة بنجاح!`;
-    if (fixedPhones > 0) msg += `\n• تم تنسيق ${fixedPhones} رقم موبايل تلقائياً.`;
-    if (dupes.length > 0) msg += `\n\n⚠️ تنبيه — يوجد أرقام مكررة (يُفضل حذف النسخة القديمة):\n- ` + dupes.join('\n- ');
-    alert(msg);
+    if (mRes && mRes.ok) {
+      SoundFX.success();
+      let msg = `✅ تمت مزامنة وإصلاح جميع بطاقات الزبائن (${(appState.customers || []).length} زبون) مع السحابة بنجاح!`;
+      if (fixedPhones > 0) msg += `\n• تم تنسيق ${fixedPhones} رقم موبايل تلقائياً.`;
+      if (dupes.length > 0) msg += `\n\n⚠️ تنبيه — يوجد أرقام مكررة (يُفضل حذف النسخة القديمة):\n- ` + dupes.join('\n- ');
+      alert(msg);
+    } else {
+      SoundFX.scanError();
+      alert(`⚠️ تعذر رفع بعض البطاقات للسحابة!\nالسبب: ${(mRes && mRes.error) || 'غير معروف'}\nنجح: ${(mRes && mRes.written) || 0} | فشل: ${(mRes && mRes.failed) || 0}`);
+    }
   } catch (e) {
     alert('تعذر إكمال المزامنة، تحقق من الاتصال بالإنترنت.');
   } finally {
@@ -5226,6 +5254,46 @@ function openEditCustomerModal(custId) {
   document.getElementById('editCustAccHours').value = c.accumulatedHours || 0;
   document.getElementById('editCustFreeHours').value = c.freeHours || 0;
   openModal('editCustomerModal');
+}
+
+
+async function forceSyncAndVerifyCustomerCloud() {
+  const custId = Number(document.getElementById('editCustId').value);
+  const c = (appState.customers || []).find(x => x.id === custId);
+  if (!c) return;
+  const btn = document.getElementById('btnVerifySingleCustomerCloud');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري الفحص والرفع...'; }
+  try {
+    const tok = await fbToken(true);
+    if (!tok) {
+      showFbAuth(true);
+      alert('⚠️ لم يتم تسجيل الدخول للسحابة! سجّل دخول السحابة أولاً.');
+      return;
+    }
+    const ck = pubCodeKey(c.code);
+    const pk = pubPhoneKey(c.phone);
+    if (!ck || pk.length < 5) {
+      alert(`❌ الكود (${c.code}) أو الرقم (${c.phone}) غير صالح للرفع!`);
+      return;
+    }
+    const rec = buildPublicCustomerRecord(c);
+    const rM = await fetch(await fbUrl('members/' + ck), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rec) });
+    const rP = await fetch(await fbUrl('phones/' + pk), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ck) });
+    const checkP = await fetch(`${FIREBASE_DB_URL}/phones/${pk}.json?_t=${Date.now()}`).then(r => r.json()).catch(() => null);
+    const checkM = await fetch(`${FIREBASE_DB_URL}/members/${ck}.json?_t=${Date.now()}`).then(r => r.json()).catch(() => null);
+    const hasSess = !!(checkM && checkM.session && !checkM.session.checkedOut);
+    if (rM.ok && rP.ok && String(checkP) === String(ck) && checkM && checkM.c) {
+      SoundFX.success();
+      alert(`✅ تم الرفع والتحقق من السحابة بنجاح!\n• الرقم: ${pk} ⬅️ مربوط بالكود: #${checkP}\n• الجلسة النشطة في السحابة: ${hasSess ? 'نعم 🟢' : 'لا (خارج الجلسة)'}`);
+    } else {
+      SoundFX.scanError();
+      alert(`❌ فشل الرفع للسحابة!\n• members/${ck}: HTTP ${rM.status}\n• phones/${pk}: HTTP ${rP.status}\n• القيمة المقروءة لـ phones: ${JSON.stringify(checkP)}`);
+    }
+  } catch (e) {
+    alert('❌ خطأ اتصال: ' + (e.message || e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '☁️ رفع وفحص سحابي'; }
+  }
 }
 
 function saveEditedCustomer() {
