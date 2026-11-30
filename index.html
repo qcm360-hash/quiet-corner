@@ -2576,10 +2576,7 @@ function buildPublicCustomerRecord(c, now = Date.now()) {
     c: {
       id: c.id, name: c.name || '', job: c.job || '', code: String(c.code || ''),
       phone: MASK_PUBLIC_PHONE ? pubMaskPhone(c.phone) : String(c.phone || ''),
-      accumulatedHours: c.accumulatedHours || 0, totalLifetimeHours: c.totalLifetimeHours || 0, freeHours: c.freeHours || 0,
-      claimedVipTierIds: Array.isArray(c.claimedVipTierIds) ? c.claimedVipTierIds : [],
-      earnedPerks: Array.isArray(c.earnedPerks) ? c.earnedPerks : [],
-      selectedOfferId: c.selectedOfferId || null
+      accumulatedHours: c.accumulatedHours || 0, totalLifetimeHours: c.totalLifetimeHours || 0, freeHours: c.freeHours || 0
     }
   };
   if (sub) rec.sub = {
