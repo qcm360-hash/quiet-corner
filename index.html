@@ -524,6 +524,9 @@
             <button onclick="exportCustomersToVcf()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2.5 rounded-xl text-sm shadow flex items-center gap-2 transition">
               <span>📇</span> تصدير جهات اتصال للموبايل (.vcf)
             </button>
+            <button id="btnRepairSyncCustomers" onclick="repairAndMirrorAllCustomers()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-xl text-sm shadow flex items-center gap-1.5 transition" title="توحيد أرقام الزبائن وإعادة رفع جميع البطاقات والجلسات النشطة للسحابة فوراً">
+              <span>🔄</span> مزامنة وإصلاح البطاقات
+            </button>
             <button onclick="openAddCustomerModal()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold px-5 py-2.5 rounded-xl text-sm shadow transition">
               ➕ إضافة زبون جديد
             </button>
@@ -2549,10 +2552,23 @@ function stripTags(s, max) { return String(s == null ? '' : s).replace(/[<>]/g, 
 
 let mirrorBusy = false, mirrorQueued = null, mirrorCache = { m: {}, p: {}, pub: '', counter: 0 };
 
+function normCodeCompare(code) {
+  return String(code == null ? '' : code).trim().toUpperCase().replace(/^QC-/, '');
+}
+
 function buildPublicCustomerRecord(c, now = Date.now()) {
   const s = appState;
-  const sub = (s.subscriptions || []).find(x => x.customerId === c.id && x.remainingHours > 0 && (!x.expiresAt || x.expiresAt > now));
-  const sess = (s.sessions || []).find(x => !x.checkedOut && (x.customerId === c.id || x.customerCode === c.code));
+  const cIdStr = String(c.id == null ? '' : c.id);
+  const cCodeNorm = normCodeCompare(c.code);
+  const sub = (s.subscriptions || []).find(x =>
+    String(x.customerId) === cIdStr && Number(x.remainingHours) > 0 && (!x.expiresAt || x.expiresAt > now)
+  );
+  const sess = (s.sessions || []).find(x =>
+    x && !x.checkedOut && (
+      (x.customerId != null && String(x.customerId) === cIdStr) ||
+      (cCodeNorm && normCodeCompare(x.customerCode) === cCodeNorm)
+    )
+  );
   const rec = {
     c: {
       id: c.id, name: c.name || '', job: c.job || '', code: String(c.code || ''),
@@ -2650,6 +2666,7 @@ async function mirrorPublic(force) {
     const pubJson = JSON.stringify(pubObj);
     if (force || mirrorCache.pub !== pubJson) upd['pub'] = pubObj;
 
+    const phoneScore = {};
     (s.customers || []).forEach(c => {
       const ck = pubCodeKey(c.code);
       if (!ck) return;
@@ -2661,9 +2678,15 @@ async function mirrorPublic(force) {
       if (force || mirrorCache.m[ck] !== json) upd['members/' + ck] = rec;
       const pk = pubPhoneKey(c.phone);
       if (pk.length >= 5 && pk.length <= 20) {
-        newP[pk] = ck;
-        if (force || mirrorCache.p[pk] !== ck) upd['phones/' + pk] = ck;
+        const score = (rec.session ? 100000 : 0) + (rec.sub ? 10000 : 0) + Number(c.totalLifetimeHours || 0) + 1;
+        if (!(pk in phoneScore) || score >= phoneScore[pk]) {
+          phoneScore[pk] = score;
+          newP[pk] = ck;
+        }
       }
+    });
+    Object.keys(newP).forEach(pk => {
+      if (force || mirrorCache.p[pk] !== newP[pk]) upd['phones/' + pk] = newP[pk];
     });
     Object.keys(mirrorCache.m).forEach(k => { if (!(k in newM)) upd['members/' + k] = null; });
     Object.keys(mirrorCache.p).forEach(k => { if (!(k in newP)) upd['phones/' + k] = null; });
@@ -2730,10 +2753,13 @@ async function importInbox() {
     const qrMode = (appState.settings && appState.settings.qrDoorScanMode) || 'notify';
     const processQrCheckinItem = (x) => {
       if (qrMode === 'off' || !x || !x.code) return;
-      const cleanCode = String(x.code).trim().toUpperCase().replace(/^QC-/, '');
-      const cust = (appState.customers || []).find(c => String(c.code || '').trim().toUpperCase().replace(/^QC-/, '') === cleanCode);
+      const cleanCode = normCodeCompare(x.code);
+      const cust = (appState.customers || []).find(c => normCodeCompare(c.code) === cleanCode);
       if (!cust) return;
-      const alreadyActive = (appState.sessions || []).some(s => s.customerId === cust.id && !s.checkedOut);
+      mirrorSingleCustomer(cust);
+      const alreadyActive = (appState.sessions || []).some(s =>
+        s && !s.checkedOut && (String(s.customerId) === String(cust.id) || normCodeCompare(s.customerCode) === cleanCode)
+      );
       if (alreadyActive) return;
       if (qrMode === 'notify') {
         showCheckInPrompt(cust, 'qr');
@@ -2748,6 +2774,7 @@ async function importInbox() {
           checkedOut: false
         });
         changed = true;
+        mirrorSingleCustomer(cust);
         SoundFX.scanCheckIn();
         showScanToast(`دخول ذاتي via QR: ${cust.name}`, `كود #${cust.code} • تم تسجيل الدخول من بوستر الباب`, 'checkin');
       }
@@ -2760,19 +2787,24 @@ async function importInbox() {
         processQrCheckinItem(x);
         return;
       }
-      const cleanCode = String(x.code).trim().toUpperCase().replace(/^QC-/, '');
-      const phone = String(x.phone || '').replace(/\s+/g, '');
-      const existingByCode = (appState.customers || []).find(c => String(c.code || '').trim().toUpperCase().replace(/^QC-/, '') === cleanCode);
-      const existingByPhone = phone && !phone.includes('•') ? (appState.customers || []).find(c => String(c.phone || '').replace(/\s+/g, '') === phone) : null;
-      const existingCust = existingByCode || existingByPhone;
+      const cleanCode = normCodeCompare(x.code);
+      const rawPhone = String(x.phone || '').trim();
+      const normPhone = rawPhone && !rawPhone.includes('•') ? normalizeSyrianPhone(rawPhone) : '';
+      const existingById = x.id ? (appState.customers || []).find(c => String(c.id) === String(x.id)) : null;
+      const existingByCode = (appState.customers || []).find(c => normCodeCompare(c.code) === cleanCode);
+      const existingByPhone = normPhone ? (appState.customers || []).find(c => normalizeSyrianPhone(c.phone) === normPhone) : null;
+      const existingCust = existingById || existingByCode || existingByPhone;
       if (existingCust) {
+        mirrorSingleCustomer(existingCust);
         processQrCheckinItem({ code: existingCust.code, ts: x.ts });
         return;
       }
-      if (!x.name) return;
+      // Never create a duplicate customer from a masked-phone check-in ping
+      if (!x.name || rawPhone.includes('•')) return;
       let code = String(x.code);
-      const newCustObj = { id: Number(x.id) || Date.now(), name: stripTags(x.name, 60), phone, job: stripTags(x.job, 80), code, accumulatedHours: 0, totalLifetimeHours: 0, freeHours: 0 };
+      const newCustObj = { id: Number(x.id) || Date.now(), name: stripTags(x.name, 60), phone: normPhone || rawPhone, job: stripTags(x.job, 80), code, accumulatedHours: 0, totalLifetimeHours: 0, freeHours: 0 };
       appState.customers.push(newCustObj);
+      mirrorSingleCustomer(newCustObj);
       changed = true;
       showCheckInPrompt(newCustObj, 'reg');
     });
@@ -5091,6 +5123,54 @@ function openAddCustomerModal() {
   openModal('addCustomerModal');
 }
 
+
+async function repairAndMirrorAllCustomers() {
+  if (!canWrite(false)) return;
+  const btn = document.getElementById('btnRepairSyncCustomers');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> جاري المزامنة...'; }
+  try {
+    let fixedPhones = 0;
+    const phoneMap = {};
+    const dupes = [];
+    (appState.customers || []).forEach(c => {
+      if (c.phone && !String(c.phone).includes('•')) {
+        const np = normalizeSyrianPhone(c.phone);
+        if (np && np !== c.phone) { c.phone = np; fixedPhones++; }
+        if (np) {
+          if (phoneMap[np]) dupes.push(`${c.name} (#${c.code}) مكرر مع ${phoneMap[np].name} (#${phoneMap[np].code}) على الرقم ${np}`);
+          else phoneMap[np] = c;
+        }
+      }
+      if (c.code != null) c.code = String(c.code).trim();
+    });
+    // Ensure active sessions carry exact customerId and customerCode
+    (appState.sessions || []).forEach(s => {
+      if (!s || s.checkedOut) return;
+      const cust = (appState.customers || []).find(c =>
+        (s.customerId != null && String(c.id) === String(s.customerId)) ||
+        (s.customerCode && normCodeCompare(c.code) === normCodeCompare(s.customerCode))
+      );
+      if (cust) {
+        s.customerId = cust.id;
+        s.customerCode = cust.code;
+        s.customerName = cust.name;
+      }
+    });
+    await pushStateToCloud(true);
+    await mirrorPublic(true);
+    renderAll();
+    SoundFX.success();
+    let msg = `✅ تمت مزامنة وإصلاح جميع بطاقات الزبائن (${(appState.customers || []).length} زبون) مع السحابة بنجاح!`;
+    if (fixedPhones > 0) msg += `\n• تم تنسيق ${fixedPhones} رقم موبايل تلقائياً.`;
+    if (dupes.length > 0) msg += `\n\n⚠️ تنبيه — يوجد أرقام مكررة (يُفضل حذف النسخة القديمة):\n- ` + dupes.join('\n- ');
+    alert(msg);
+  } catch (e) {
+    alert('تعذر إكمال المزامنة، تحقق من الاتصال بالإنترنت.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<span>🔄</span> مزامنة وإصلاح البطاقات'; }
+  }
+}
+
 function saveNewCustomer() {
   if (!canWrite(false)) return;
   const name = document.getElementById('newCustName').value.trim();
@@ -5176,6 +5256,7 @@ function saveEditedCustomer() {
   }
 
   const oldPhone = c.phone;
+  const oldCode = c.code;
   c.name = name;
   c.phone = phone;
   c.code = code;
@@ -5195,6 +5276,10 @@ function saveEditedCustomer() {
 
   closeModal('editCustomerModal');
   SoundFX.success();
+  if (oldCode && pubCodeKey(oldCode) !== pubCodeKey(c.code)) {
+    fbUrl('members/' + pubCodeKey(oldCode)).then(u => fetch(u, { method: 'DELETE' })).catch(() => {});
+    delete mirrorCache.m[pubCodeKey(oldCode)];
+  }
   mirrorSingleCustomer(c, oldPhone);
   pushStateToCloud();
   mirrorPublic(true);

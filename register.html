@@ -902,7 +902,18 @@ async function syncWithCloud(forcePub = false) {
     // 1) Fetch member FIRST (highest priority: live session & package) so slow /pub never blocks it
     if (currentCustomer && currentCustomer.code) {
       try {
-        const m = await dbGet('members/' + cKey(currentCustomer.code));
+        let targetCode = String(currentCustomer.code);
+        const savedPhone = localStorage.getItem('qc_saved_customer_phone');
+        if (forcePub && savedPhone && isValidSyrianPhone(savedPhone)) {
+          try {
+            const latestCode = await dbGet('phones/' + pKey(savedPhone));
+            if (latestCode && String(latestCode) !== targetCode) {
+              targetCode = String(latestCode);
+              localStorage.setItem('qc_saved_customer_code', targetCode);
+            }
+          } catch (pe2) {}
+        }
+        const m = await dbGet('members/' + cKey(targetCode));
         if (m && m.c) {
           currentMember = m;
           currentCustomer = m.c;
@@ -1281,11 +1292,13 @@ async function loginExistingCustomerByPhone() {
 
     currentMember = member;
     currentCustomer = member.c;
+    saveMemberCache(member);
     buildCloudData(member);
     localStorage.setItem('qc_saved_customer_code', currentCustomer.code);
+    if (isValidSyrianPhone(normPhone)) localStorage.setItem('qc_saved_customer_phone', normPhone);
     showMemberCard();
     pendingQrAutoCheckIn = false;
-    await triggerAutoSelfCheckIn(currentCustomer, currentMember, true);
+    await triggerAutoSelfCheckIn(currentCustomer, currentMember, true, isValidSyrianPhone(normPhone) ? normPhone : null);
   } catch (e) {
     alert('تعذر الاتصال بالسحابة. تأكد من اتصالك بالإنترنت.');
   } finally {
@@ -1323,9 +1336,12 @@ async function submitCustomerRegistration() {
       if (m && m.c) {
         currentMember = m;
         currentCustomer = m.c;
+        saveMemberCache(m);
         buildCloudData(m);
         localStorage.setItem('qc_saved_customer_code', currentCustomer.code);
+        localStorage.setItem('qc_saved_customer_phone', phone);
         showMemberCard();
+        await triggerAutoSelfCheckIn(currentCustomer, currentMember, true, phone);
         return;
       }
     }
@@ -1358,11 +1374,13 @@ async function submitCustomerRegistration() {
 
     currentMember = rec;
     currentCustomer = rec.c;
+    saveMemberCache(rec);
     buildCloudData(rec);
     localStorage.setItem('qc_saved_customer_code', currentCustomer.code);
+    localStorage.setItem('qc_saved_customer_phone', phone);
     showMemberCard();
     pendingQrAutoCheckIn = false;
-    await triggerAutoSelfCheckIn(currentCustomer, currentMember, true);
+    await triggerAutoSelfCheckIn(currentCustomer, currentMember, true, phone);
   } catch (err) {
     alert('تعذر الاتصال بالسحابة. تأكد من اتصالك بالإنترنت.');
   } finally {
@@ -1403,7 +1421,7 @@ function showMemberCard() {
   refreshMemberDashboard();
 }
 
-async function triggerAutoSelfCheckIn(cust, memberObj, forceSend = false) {
+async function triggerAutoSelfCheckIn(cust, memberObj, forceSend = false, realPhone = null) {
   if (!cust || !cust.code) return;
   const banner = document.getElementById('qrCheckInBanner');
   const bTitle = document.getElementById('qrCheckInBannerTitle');
@@ -1434,7 +1452,7 @@ async function triggerAutoSelfCheckIn(cust, memberObj, forceSend = false) {
       body: JSON.stringify({
         id: Number(cust.id) || Math.floor(getTrueNow()),
         name: cleanTxt(cust.name, 60) || 'عضو',
-        phone: cleanTxt(cust.phone, 20) || '0900000000',
+        phone: cleanTxt(realPhone || localStorage.getItem('qc_saved_customer_phone') || cust.phone, 20) || '0900000000',
         job: cleanTxt(cust.job, 80) || 'عضو',
         code: String(cust.code),
         ts: Math.floor(getTrueNow())
@@ -1701,6 +1719,7 @@ function updateCustomerLiveClock(session) {
 function logoutCustomerCard() {
   localStorage.removeItem('qc_saved_customer_code');
   localStorage.removeItem('qc_saved_member_cache');
+  localStorage.removeItem('qc_saved_customer_phone');
   currentCustomer = null;
   currentMember = null;
   const banner = document.getElementById('qrCheckInBanner');
