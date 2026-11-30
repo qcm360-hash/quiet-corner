@@ -1253,7 +1253,7 @@
       <div class="space-y-3">
         <div>
           <label class="block text-xs font-bold text-slate-500 mb-1">اختر زبوناً مسجلاً</label>
-          <select id="sessionCustomerSelect" class="w-full px-3.5 py-2.5 border rounded-xl text-sm font-bold" onchange="if(this.value) document.getElementById('sessionGuestName').value=''">
+          <select id="sessionCustomerSelect" class="w-full px-3.5 py-2.5 border rounded-xl text-sm font-bold" onchange="if(this.value) document.getElementById('sessionGuestName').value=''; onNewSessionCustomerChanged(this.value)">
             <option value="">-- زائر سريع (بدون تسجيل مسبق) --</option>
           </select>
         </div>
@@ -1264,6 +1264,15 @@
         <div>
           <label class="block text-xs font-bold text-slate-500 mb-1">🪑 رقم الطاولة / القسم (اختياري)</label>
           <input id="sessionSeatInput" type="text" placeholder="مثلاً: طاولة 4، قاعة هادئة، شباك..." class="w-full px-3.5 py-2.5 border rounded-xl text-sm font-bold">
+        </div>
+        <div id="newSessionSharedPeopleWrap" class="hidden bg-indigo-50 border border-indigo-200 rounded-2xl p-3 space-y-1.5">
+          <label class="block text-xs font-black text-indigo-900">👥 عدد الأشخاص على الباقة المشتركة (شاملاً صاحب الباقة):</label>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="const el=document.getElementById('sessionPeopleCountInput'); el.value=Math.max(1,(parseInt(el.value)||1)-1);" class="w-9 h-9 rounded-xl bg-white border border-indigo-300 font-black text-indigo-700 text-base">-</button>
+            <input id="sessionPeopleCountInput" type="number" min="1" max="30" value="1" dir="ltr" class="flex-1 py-2 bg-white border border-indigo-300 rounded-xl text-center font-black text-indigo-900 text-sm">
+            <button type="button" onclick="const el=document.getElementById('sessionPeopleCountInput'); el.value=Math.min(30,(parseInt(el.value)||1)+1);" class="w-9 h-9 rounded-xl bg-white border border-indigo-300 font-black text-indigo-700 text-base">+</button>
+          </div>
+          <p class="text-[11px] text-indigo-700 font-bold">سيُخصم من الباقة ساعة واحدة لكل شخص (المدة × عدد الأشخاص).</p>
         </div>
       </div>
       <div class="flex justify-end gap-2 pt-2">
@@ -1319,6 +1328,18 @@
 
       <!-- Active Subscription Perk Notice if any -->
       <div id="modalSubPerkBanner" class="hidden bg-indigo-50 border border-indigo-200 text-indigo-800 px-4 py-2 rounded-xl text-xs font-extrabold"></div>
+      <!-- Shared Subscription People Count Control -->
+      <div id="modalSharedPeopleBar" class="hidden bg-indigo-50/90 border border-indigo-300 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs font-black text-indigo-950">
+          <span>👥 عدد الأشخاص على الباقة المشتركة:</span>
+          <span class="block text-[10px] text-indigo-700 font-bold">يُخصم من الباقة على كل شخص ساعة (المدة × العدد)</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="adjustActiveSessionPeople(-1)" class="w-8 h-8 rounded-xl bg-white hover:bg-indigo-100 border border-indigo-300 font-black text-indigo-800">-</button>
+          <span id="modalSharedPeopleVal" class="min-w-[2.2rem] text-center font-black text-base text-indigo-900">1</span>
+          <button type="button" onclick="adjustActiveSessionPeople(1)" class="w-8 h-8 rounded-xl bg-white hover:bg-indigo-100 border border-indigo-300 font-black text-indigo-800">+</button>
+        </div>
+      </div>
       <!-- Customer Note & Debt Alert Banners -->
       <div id="modalCustNoteBanner" class="hidden bg-amber-50 border border-amber-200 text-amber-900 px-4 py-2 rounded-xl text-xs font-bold"></div>
       <div id="modalCustDebtBanner" class="hidden bg-rose-50 border border-rose-300 text-rose-800 px-4 py-2 rounded-xl text-xs font-black flex items-center justify-between gap-2"></div>
@@ -1643,10 +1664,76 @@
           <label class="block text-xs font-bold text-slate-500 mb-1">اختر الباقة</label>
           <select id="subPackageSelect" class="w-full px-3.5 py-2.5 border rounded-xl text-sm font-bold"></select>
         </div>
+        <label class="flex items-start gap-2.5 bg-indigo-50/90 border border-indigo-200 rounded-2xl p-3 cursor-pointer hover:border-indigo-400 transition">
+          <input id="subIsSharedCheck" type="checkbox" class="w-4 h-4 mt-0.5 accent-indigo-600">
+          <div>
+            <span class="block text-xs font-black text-indigo-950">👥 باقة مشتركة (اختياري)</span>
+            <span class="block text-[11px] text-indigo-700 font-bold mt-0.5">عند التفعيل: يمكنك تحديد عدد الأشخاص الجالسين مع صاحب الباقة بكل زيارة، ويُخصم من الباقة ساعة لكل شخص (المدة × عدد الأشخاص).</span>
+          </div>
+        </label>
       </div>
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModal('newSubModal')" class="px-4 py-2 rounded-xl text-sm font-bold text-slate-500">إلغاء</button>
         <button onclick="confirmNewSubscription()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold px-5 py-2 rounded-xl text-sm shadow">تفعيل وقبض المبلغ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5B. Edit Active Subscription Modal -->
+  <div id="editSubModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
+      <div class="flex justify-between items-center border-b pb-3">
+        <div>
+          <h3 class="text-lg font-black text-slate-800">✏️ تعديل باقة مفعّلة</h3>
+          <p id="editSubCustomerLabel" class="text-xs text-sky-600 font-bold mt-0.5">---</p>
+        </div>
+        <button onclick="closeModal('editSubModal')" class="text-slate-400 hover:text-slate-700 font-bold text-2xl leading-none">&times;</button>
+      </div>
+      <input id="editSubId" type="hidden">
+      <div class="space-y-3 text-right">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-600 mb-1">اسم الباقة *</label>
+          <input id="editSubPackageName" type="text" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-bold">
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-600 mb-1">الساعات المتبقية *</label>
+            <input id="editSubRemainingHours" type="number" step="0.05" min="0" dir="ltr" class="w-full px-3 py-2 border border-emerald-300 bg-emerald-50/40 rounded-xl text-sm font-black text-center text-emerald-700">
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-600 mb-1">إجمالي ساعات الباقة *</label>
+            <input id="editSubTotalHours" type="number" step="0.5" min="0.5" dir="ltr" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-black text-center">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-600 mb-1">الأيام المتبقية للصلاحية *</label>
+            <input id="editSubDaysLeft" type="number" min="0" dir="ltr" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-black text-center">
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-600 mb-1">نظام احتساب الخصم</label>
+            <select id="editSubBillingMode" class="w-full px-2.5 py-2 border border-indigo-200 bg-indigo-50/50 rounded-xl text-xs font-extrabold text-indigo-900">
+              <option value="">حسب الإعداد العام</option>
+              <option value="hour65">⏳ ساعة ساعة (65 د)</option>
+              <option value="minute">⏱️ بالدقيقة الفعلية</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-600 mb-1">🎁 ميزة / مشروب مجاني (اختياري)</label>
+          <input id="editSubFreePerk" type="text" placeholder="مثلاً: قهوة مجانية مع كل زيارة" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-bold">
+        </div>
+        <label class="flex items-start gap-2.5 bg-indigo-50/90 border border-indigo-200 rounded-2xl p-3 cursor-pointer hover:border-indigo-400 transition">
+          <input id="editSubIsShared" type="checkbox" class="w-4 h-4 mt-0.5 accent-indigo-600">
+          <div>
+            <span class="block text-xs font-black text-indigo-950">👥 باقة مشتركة (المدة × عدد الأشخاص)</span>
+            <span class="block text-[11px] text-indigo-700 font-bold mt-0.5">يسمح بتحديد عدد الأشخاص الجالسين مع صاحب الباقة بكل زيارة</span>
+          </div>
+        </label>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t">
+        <button onclick="closeModal('editSubModal')" class="px-4 py-2 rounded-xl text-sm font-bold text-slate-500 hover:bg-slate-100">إلغاء</button>
+        <button onclick="saveEditedSubscription()" class="bg-sky-500 hover:bg-sky-600 text-white font-black px-5 py-2 rounded-xl text-sm shadow transition">💾 حفظ التعديلات</button>
       </div>
     </div>
   </div>
@@ -2404,7 +2491,80 @@ function pubMaskPhone(p) {
 }
 function stripTags(s, max) { return String(s == null ? '' : s).replace(/[<>]/g, ' ').trim().slice(0, max || 200); }
 
-let mirrorBusy = false, mirrorQueued = null, mirrorCache = { m: {}, p: {} };
+let mirrorBusy = false, mirrorQueued = null, mirrorCache = { m: {}, p: {}, pub: '', counter: 0 };
+
+function buildPublicCustomerRecord(c, now = Date.now()) {
+  const s = appState;
+  const sub = (s.subscriptions || []).find(x => x.customerId === c.id && x.remainingHours > 0 && (!x.expiresAt || x.expiresAt > now));
+  const sess = (s.sessions || []).find(x => !x.checkedOut && (x.customerId === c.id || x.customerCode === c.code));
+  const rec = {
+    c: {
+      id: c.id, name: c.name || '', job: c.job || '', code: String(c.code || ''),
+      phone: MASK_PUBLIC_PHONE ? pubMaskPhone(c.phone) : String(c.phone || ''),
+      accumulatedHours: c.accumulatedHours || 0, totalLifetimeHours: c.totalLifetimeHours || 0, freeHours: c.freeHours || 0,
+      claimedVipTierIds: Array.isArray(c.claimedVipTierIds) ? c.claimedVipTierIds : [],
+      earnedPerks: Array.isArray(c.earnedPerks) ? c.earnedPerks : [],
+      selectedOfferId: c.selectedOfferId || null
+    }
+  };
+  if (sub) rec.sub = {
+    customerId: sub.customerId,
+    packageName: sub.packageName || '',
+    totalHours: sub.totalHours || sub.remainingHours,
+    remainingHours: sub.remainingHours,
+    billingMode: sub.billingMode || '',
+    isShared: !!sub.isShared,
+    expiresAt: sub.expiresAt || null,
+    durationDays: sub.durationDays || null,
+    freePerk: sub.freePerk || ''
+  };
+  if (sess) rec.session = {
+    customerId: sess.customerId,
+    customerCode: sess.customerCode || c.code,
+    startTime: sess.startTime,
+    peopleCount: Math.max(1, Number(sess.peopleCount) || 1),
+    checkedOut: false,
+    orders: (sess.orders || []).map(o => ({ name: o.name, price: o.price, time: o.time || '' }))
+  };
+  return rec;
+}
+
+// Immediately publishes a single customer to /members/{code} and /phones/{phone} so mobile login works right away
+async function mirrorSingleCustomer(c, oldPhone = null) {
+  if (!c) return;
+  const ck = pubCodeKey(c.code);
+  if (!ck) return;
+  const rec = buildPublicCustomerRecord(c);
+  const pk = pubPhoneKey(c.phone);
+  const putPath = async (path, val) => {
+    let url = await fbUrl(path);
+    let res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) });
+    if (res.status === 401) {
+      const fresh = await fbToken(true);
+      if (fresh) res = await fetch(await fbUrl(path), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) });
+    }
+    if (!res.ok) {
+      // Public fallback for newly created customer records when admin token is unavailable
+      res = await fetch(`${FIREBASE_DB_URL}/${path}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) });
+    }
+    return res.ok;
+  };
+  try {
+    const mOk = await putPath('members/' + ck, rec);
+    if (mOk) mirrorCache.m[ck] = JSON.stringify(rec);
+    if (pk.length >= 5 && pk.length <= 20) {
+      const pOk = await putPath('phones/' + pk, ck);
+      if (pOk) mirrorCache.p[pk] = ck;
+    }
+    if (oldPhone) {
+      const oldPk = pubPhoneKey(oldPhone);
+      if (oldPk && oldPk !== pk) {
+        await fetch(await fbUrl('phones/' + oldPk), { method: 'DELETE' }).catch(() => {});
+        delete mirrorCache.p[oldPk];
+      }
+    }
+  } catch (e) { console.warn('mirrorSingleCustomer warning', e); }
+}
 
 // Publishes ONLY what customers are allowed to see, to /pub, /members, /phones, /counter
 async function mirrorPublic(force) {
@@ -2416,7 +2576,7 @@ async function mirrorPublic(force) {
     const s = appState, now = Date.now(), upd = {}, newM = {}, newP = {};
     let maxN = 1000;
     const wifiActive = !!(s.wifi && s.wifi.active !== false && String(s.wifi.ssid || '').trim());
-    upd['pub'] = {
+    const pubObj = {
       wifi: wifiActive ? {
         active: true,
         ssid: s.wifi.ssid,
@@ -2431,34 +2591,15 @@ async function mirrorPublic(force) {
       vipTiers: Array.isArray(s.vipTiers) ? s.vipTiers : [],
       settings: { hourlyRate: (s.settings && s.settings.hourlyRate) || 5000, roundUpAfter5Min: !!(s.settings && s.settings.roundUpAfter5Min), subBillingMode: (s.settings && s.settings.subBillingMode) || 'minute', qrDoorScanMode: (s.settings && s.settings.qrDoorScanMode) || 'notify' }
     };
+    const pubJson = JSON.stringify(pubObj);
+    if (force || mirrorCache.pub !== pubJson) upd['pub'] = pubObj;
+
     (s.customers || []).forEach(c => {
       const ck = pubCodeKey(c.code);
       if (!ck) return;
       const n = parseInt(String(c.code).replace(/\D/g, ''), 10);
       if (!isNaN(n) && n >= maxN && n < 999999) maxN = n;
-      const sub = (s.subscriptions || []).find(x => x.customerId === c.id && x.remainingHours > 0 && (!x.expiresAt || x.expiresAt > now));
-      const sess = (s.sessions || []).find(x => !x.checkedOut && (x.customerId === c.id || x.customerCode === c.code));
-      const rec = {
-        c: {
-          id: c.id, name: c.name || '', job: c.job || '', code: c.code,
-          phone: MASK_PUBLIC_PHONE ? pubMaskPhone(c.phone) : String(c.phone || ''),
-          accumulatedHours: c.accumulatedHours || 0, totalLifetimeHours: c.totalLifetimeHours || 0, freeHours: c.freeHours || 0,
-          claimedVipTierIds: Array.isArray(c.claimedVipTierIds) ? c.claimedVipTierIds : [],
-          earnedPerks: Array.isArray(c.earnedPerks) ? c.earnedPerks : [],
-          selectedOfferId: c.selectedOfferId || null
-        }
-      };
-      if (sub) rec.sub = {
-        customerId: sub.customerId,
-        packageName: sub.packageName || '',
-        totalHours: sub.totalHours || sub.remainingHours,
-        remainingHours: sub.remainingHours,
-        billingMode: sub.billingMode || '',
-        expiresAt: sub.expiresAt || null,
-        durationDays: sub.durationDays || null,
-        freePerk: sub.freePerk || ''
-      };
-      if (sess) rec.session = { customerId: sess.customerId, customerCode: sess.customerCode || c.code, startTime: sess.startTime, checkedOut: false, orders: (sess.orders || []).map(o => ({ name: o.name, price: o.price, time: o.time || '' })) };
+      const rec = buildPublicCustomerRecord(c, now);
       const json = JSON.stringify(rec);
       newM[ck] = json;
       if (force || mirrorCache.m[ck] !== json) upd['members/' + ck] = rec;
@@ -2470,15 +2611,46 @@ async function mirrorPublic(force) {
     });
     Object.keys(mirrorCache.m).forEach(k => { if (!(k in newM)) upd['members/' + k] = null; });
     Object.keys(mirrorCache.p).forEach(k => { if (!(k in newP)) upd['phones/' + k] = null; });
-    upd['counter'] = maxN + 1;
+    const nextCounter = maxN + 1;
+    if (force || mirrorCache.counter !== nextCounter) upd['counter'] = nextCounter;
+
+    const keys = Object.keys(upd);
+    if (keys.length === 0) return;
+
     let r = await fetch(await fbUrl(''), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(upd) });
     if (r.status === 401) {
       const freshTok = await fbToken(true);
       if (freshTok) r = await fetch(await fbUrl(''), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(upd) });
     }
-    if (r.ok) mirrorCache = { m: newM, p: newP };
-    else if (r.status === 401 && (!fbAuth || !fbAuth.refreshToken)) showFbAuth(true);
-    else if (r.status === 403) console.warn('mirrorPublic 403 (rules mismatch, keeping session active)');
+    if (r.ok) {
+      mirrorCache = { m: newM, p: newP, pub: pubJson, counter: nextCounter };
+    } else if (r.status === 401 && (!fbAuth || !fbAuth.refreshToken)) {
+      showFbAuth(true);
+    } else {
+      // Fallback: if root PATCH is rejected by Firebase rules (403/400), write each child path individually!
+      console.warn('mirrorPublic root PATCH failed (' + r.status + '), falling back to per-path writes...');
+      for (const path of keys) {
+        try {
+          const val = upd[path];
+          const method = val === null ? 'DELETE' : 'PUT';
+          const opts = val === null ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) };
+          const sr = await fetch(await fbUrl(path), opts);
+          if (sr.ok) {
+            if (path === 'pub') mirrorCache.pub = pubJson;
+            else if (path === 'counter') mirrorCache.counter = nextCounter;
+            else if (path.startsWith('members/')) {
+              const ck = path.slice(8);
+              if (val === null) delete mirrorCache.m[ck];
+              else mirrorCache.m[ck] = newM[ck];
+            } else if (path.startsWith('phones/')) {
+              const pk = path.slice(7);
+              if (val === null) delete mirrorCache.p[pk];
+              else mirrorCache.p[pk] = newP[pk];
+            }
+          }
+        } catch (se) {}
+      }
+    }
   } catch (e) { console.warn('mirror failed', e); }
   finally {
     mirrorBusy = false;
@@ -3058,15 +3230,22 @@ function getActiveCustomerSub(customerId, nowTs = getTrueNow()) {
   ) || null;
 }
 
-function calculateSubDeductHours(elapsedMs, sub) {
+function calculateSubDeductHours(elapsedMs, sub, peopleCount = 1) {
   const mode = (sub && sub.billingMode) || (appState.settings && appState.settings.subBillingMode) || 'minute';
+  const ppl = (sub && sub.isShared) ? Math.max(1, parseInt(peopleCount, 10) || 1) : 1;
+  let baseHours;
+  let label;
   if (mode === 'hour65') {
     const totalMins = Math.max(1, elapsedMs / 60000);
-    const hours = totalMins <= 65 ? 1 : (1 + Math.ceil((totalMins - 65) / 60));
-    return { hours, mode: 'hour65', label: 'ساعة ساعة (65 د)' };
+    baseHours = totalMins <= 65 ? 1 : (1 + Math.ceil((totalMins - 65) / 60));
+    label = 'ساعة ساعة (65 د)';
+  } else {
+    baseHours = Math.max(0.02, +(elapsedMs / 3600000).toFixed(2));
+    label = 'بالدقيقة';
   }
-  const hours = Math.max(0.02, +(elapsedMs / 3600000).toFixed(2));
-  return { hours, mode: 'minute', label: 'بالدقيقة' };
+  const hours = +(baseHours * ppl).toFixed(2);
+  if (ppl > 1) label += ` × ${ppl} أشخاص`;
+  return { hours, baseHours, peopleCount: ppl, mode, label };
 }
 
 function getSessionElapsedMs(session, nowTs = getTrueNow()) {
@@ -3281,7 +3460,8 @@ function getSessionBillingInfo(session, nowTs = getTrueNow()) {
   const ordersTotal = (session.orders || []).reduce((sum, o) => sum + (Number(o.price) || 0), 0);
   const sub = getActiveCustomerSub(session.customerId, nowTs);
   if (sub) {
-    const subDeduct = calculateSubDeductHours(elapsed, sub);
+    const peopleCount = sub.isShared ? Math.max(1, parseInt(session.peopleCount, 10) || 1) : 1;
+    const subDeduct = calculateSubDeductHours(elapsed, sub, peopleCount);
     const deductHours = Math.min(Number(sub.remainingHours) || 0, subDeduct.hours);
     const afterHours = Math.max(0, +((Number(sub.remainingHours) || 0) - subDeduct.hours).toFixed(2));
     return {
@@ -3290,6 +3470,7 @@ function getSessionBillingInfo(session, nowTs = getTrueNow()) {
       ordersTotal,
       sub,
       isSub: true,
+      peopleCount,
       timeCost: 0,
       total: ordersTotal,
       deductHours: +deductHours.toFixed(2),
@@ -3631,10 +3812,11 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
       s.customerId === session.customerId && s.remainingHours > 0 && (!s.expiresAt || s.expiresAt > now)
     );
     if (sub) {
-      const subDeduct = calculateSubDeductHours(elapsed, sub);
+      const peopleCount = sub.isShared ? Math.max(1, parseInt(session.peopleCount, 10) || 1) : 1;
+      const subDeduct = calculateSubDeductHours(elapsed, sub, peopleCount);
       sub.remainingHours = Math.max(0, +(sub.remainingHours - subDeduct.hours).toFixed(2));
       timeCost = 0;
-      note = `خصم من باقة (${sub.packageName}) بمقدار ${subDeduct.hours} ساعة (${subDeduct.label}) + طلبات`;
+      note = `خصم من باقة (${sub.packageName}${sub.isShared ? ' - مشتركة 👥 ' + peopleCount + ' أشخاص' : ''}) بمقدار ${subDeduct.hours} ساعة (${subDeduct.label}) + طلبات`;
     }
   }
 
@@ -3778,12 +3960,31 @@ function handleBarcodeScan(rawVal, fromCamera = false) {
 }
 
 // ==================== SESSIONS LOGIC ====================
+function onNewSessionCustomerChanged(custId) {
+  const wrap = document.getElementById('newSessionSharedPeopleWrap');
+  const inp = document.getElementById('sessionPeopleCountInput');
+  if (!wrap || !inp) return;
+  const sub = custId ? getActiveCustomerSub(Number(custId)) : null;
+  if (sub && sub.isShared) {
+    wrap.classList.remove('hidden');
+    inp.value = 1;
+  } else {
+    wrap.classList.add('hidden');
+    inp.value = 1;
+  }
+}
+
 function openNewSessionModal() {
   if (!canWrite(false)) return;
   const sel = document.getElementById('sessionCustomerSelect');
   sel.innerHTML = '<option value="">-- زائر سريع (بدون تسجيل مسبق) --</option>' +
-    appState.customers.map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('');
+    appState.customers.map(c => {
+      const sub = getActiveCustomerSub(c.id);
+      const tag = sub && sub.isShared ? ' [باقة مشتركة 👥]' : '';
+      return `<option value="${c.id}">${c.name} (${c.code})${tag}</option>`;
+    }).join('');
   document.getElementById('sessionGuestName').value = '';
+  onNewSessionCustomerChanged('');
   openModal('newSessionModal');
 }
 
@@ -3792,10 +3993,11 @@ function confirmStartSession() {
   const custId = document.getElementById('sessionCustomerSelect').value;
   const guestName = document.getElementById('sessionGuestName').value.trim();
   const seat = (document.getElementById('sessionSeatInput')?.value || '').trim();
+  const peopleCount = Math.max(1, parseInt(document.getElementById('sessionPeopleCountInput')?.value, 10) || 1);
   if (document.getElementById('sessionSeatInput')) document.getElementById('sessionSeatInput').value = '';
   if (custId) {
     const cust = appState.customers.find(c => String(c.id) === String(custId));
-    if (cust) startSessionForCustomer(cust, seat);
+    if (cust) startSessionForCustomer(cust, seat, peopleCount);
   } else if (guestName) {
     appState.sessions.unshift({
       id: Date.now(),
@@ -3816,11 +4018,23 @@ function confirmStartSession() {
   closeModal('newSessionModal');
 }
 
-function startSessionForCustomer(customer, seat = '') {
+function startSessionForCustomer(customer, seat = '', peopleCount = null) {
   if (!canWrite(false)) return;
   if (appState.sessions.some(s => s.customerId === customer.id && !s.checkedOut)) {
     alert('هذا الزبون لديه جلسة نشطة حالياً!');
     return;
+  }
+  const activeSub = getActiveCustomerSub(customer.id);
+  let finalPeople = 1;
+  if (activeSub && activeSub.isShared) {
+    if (peopleCount !== null && peopleCount !== undefined) {
+      finalPeople = Math.max(1, parseInt(peopleCount, 10) || 1);
+    } else {
+      const ans = prompt(`👥 "${customer.name}" لديه باقة مشتركة (${activeSub.packageName}).
+كم عدد الأشخاص الجالسين معه الآن (شاملاً هو)؟`, '1');
+      if (ans === null) return; // cancelled
+      finalPeople = Math.max(1, parseInt(ans, 10) || 1);
+    }
   }
   if ((customer.debtBalance || 0) > 0) {
     showScanToast(`⚠️ تنبيه ذمة على ${customer.name}`, `يوجد رصيد ذمة سابق بقيمة ${formatMoney(customer.debtBalance)}`, 'error');
@@ -3831,6 +4045,7 @@ function startSessionForCustomer(customer, seat = '') {
     customerName: customer.name,
     customerCode: customer.code,
     seat: seat || '',
+    peopleCount: finalPeople,
     startTime: getTrueNow(),
     totalPausedMs: 0,
     isPaused: false,
@@ -4047,6 +4262,17 @@ function removeOrderFromSession(sessionId, orderIdx) {
   renderLiveSessions();
 }
 
+function adjustActiveSessionPeople(delta) {
+  if (!canWrite(false) || !selectedSessionId) return;
+  const session = appState.sessions.find(s => s.id === selectedSessionId && !s.checkedOut);
+  if (!session) return;
+  const current = Math.max(1, parseInt(session.peopleCount, 10) || 1);
+  session.peopleCount = Math.min(30, Math.max(1, current + delta));
+  updateModalSessionLiveNumbers();
+  renderLiveSessions();
+  pushStateToCloud();
+}
+
 function updateModalSessionLiveNumbers() {
   if (!selectedSessionId) return;
   const session = appState.sessions.find(s => s.id === selectedSessionId);
@@ -4066,14 +4292,26 @@ function updateModalSessionLiveNumbers() {
   const netTotal = Math.max(0, subtotal - discountSyp);
 
   document.getElementById('modalSessionDuration').textContent = formatDuration(bill.elapsed);
+  const sharedBar = document.getElementById('modalSharedPeopleBar');
   if (bill.isSub) {
-    document.getElementById('modalSessionTimeCost').innerHTML = `<span class="text-indigo-700 text-sm">من الباقة 🎫</span><span class="block text-[10px] text-rose-600 font-bold">ينسحب ${bill.deductHours} س (يبقى ${bill.afterHours} س)</span>`;
+    const pplBadge = bill.sub.isShared ? ` • 👥 ${bill.peopleCount} ${bill.peopleCount === 1 ? 'شخص' : 'أشخاص'}` : '';
+    document.getElementById('modalSessionTimeCost').innerHTML = `<span class="text-indigo-700 text-sm">من الباقة 🎫${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''}</span><span class="block text-[10px] text-rose-600 font-bold">ينسحب ${bill.deductHours} س (يبقى ${bill.afterHours} س)</span>`;
     const perkBanner = document.getElementById('modalSubPerkBanner');
     if (perkBanner) {
       perkBanner.classList.remove('hidden');
-      perkBanner.textContent = `🎫 مشترك بـ (${bill.sub.packageName}) • الرصيد الحالي: ${bill.sub.remainingHours} ساعة • ينسحب الآن: ${bill.deductHours} ساعة • المتبقي بعدها: ${bill.afterHours} ساعة${bill.sub.freePerk ? ' | 🎁 ' + bill.sub.freePerk : ''}`;
+      perkBanner.textContent = `🎫 مشترك بـ (${bill.sub.packageName})${pplBadge} • الرصيد الحالي: ${bill.sub.remainingHours} ساعة • ينسحب الآن: ${bill.deductHours} ساعة • المتبقي بعدها: ${bill.afterHours} ساعة${bill.sub.freePerk ? ' | 🎁 ' + bill.sub.freePerk : ''}`;
+    }
+    if (sharedBar) {
+      if (bill.sub.isShared) {
+        sharedBar.classList.remove('hidden');
+        const valEl = document.getElementById('modalSharedPeopleVal');
+        if (valEl) valEl.textContent = bill.peopleCount;
+      } else {
+        sharedBar.classList.add('hidden');
+      }
     }
   } else {
+    if (sharedBar) sharedBar.classList.add('hidden');
     document.getElementById('modalSessionTimeCost').innerHTML = bill.autoFreeLabel
       ? `${formatMoney(bill.timeCost)}<span class="block text-[10px] font-black text-emerald-600 mt-0.5">${bill.autoFreeLabel}</span>`
       : formatMoney(bill.timeCost);
@@ -4756,7 +4994,7 @@ function saveNewCustomer() {
 
   const code = generateSimpleNumericCode(appState.customers);
 
-  appState.customers.push({
+  const newCustomerObj = {
     id: Date.now(),
     name,
     phone,
@@ -4767,11 +5005,14 @@ function saveNewCustomer() {
     accumulatedHours: 0,
     totalLifetimeHours: 0,
     freeHours: 0
-  });
+  };
+  appState.customers.push(newCustomerObj);
   document.getElementById('newCustName').value = '';
   document.getElementById('newCustPhone').value = '';
   document.getElementById('newCustJob').value = '';
+  if (document.getElementById('newCustNotes')) document.getElementById('newCustNotes').value = '';
   closeModal('addCustomerModal');
+  mirrorSingleCustomer(newCustomerObj);
   pushStateToCloud();
   renderAll();
 }
@@ -4819,6 +5060,7 @@ function saveEditedCustomer() {
     return alert('كود العضوية هذا مستخدم لزبون آخر!');
   }
 
+  const oldPhone = c.phone;
   c.name = name;
   c.phone = phone;
   c.code = code;
@@ -4838,6 +5080,7 @@ function saveEditedCustomer() {
 
   closeModal('editCustomerModal');
   SoundFX.success();
+  mirrorSingleCustomer(c, oldPhone);
   pushStateToCloud();
   mirrorPublic(true);
   renderAll();
@@ -4986,6 +5229,8 @@ function openNewSubModal() {
   document.getElementById('subPackageSelect').innerHTML = appState.packages.map(p =>
     `<option value="${p.id}">${p.name} - ${p.hours} ساعة / ${p.durationDays || 30} يوم (${p.price.toLocaleString()} ل.س)${p.freePerk ? ' + ' + p.freePerk : ''}</option>`
   ).join('');
+  const sh = document.getElementById('subIsSharedCheck');
+  if (sh) sh.checked = false;
   openModal('newSubModal');
 }
 
@@ -5001,6 +5246,7 @@ function confirmNewSubscription() {
   const days = Number(pkg.durationDays) || 30;
   const expiresAt = now + days * 86400000;
 
+  const isShared = !!(document.getElementById('subIsSharedCheck')?.checked);
   appState.subscriptions.push({
     id: Date.now(),
     customerId: cust.id,
@@ -5011,6 +5257,7 @@ function confirmNewSubscription() {
     durationDays: days,
     freePerk: pkg.freePerk || '',
     billingMode: pkg.billingMode || '',
+    isShared,
     expiresAt: expiresAt,
     createdAt: new Date(now).toLocaleDateString('ar-SY')
   });
@@ -5020,11 +5267,12 @@ function confirmNewSubscription() {
     date: formatDateTime12(now),
     isoDate: new Date(now).toISOString().slice(0, 10),
     type: 'اشتراك باقة',
-    title: `${cust.name} - ${pkg.name} (${days} يوم)`,
+    title: `${cust.name} - ${pkg.name}${isShared ? ' [مشتركة 👥]' : ''} (${days} يوم)`,
     amount: pkg.price
   });
 
   closeModal('newSubModal');
+  mirrorSingleCustomer(cust);
   pushStateToCloud();
   renderAll();
 }
@@ -5040,10 +5288,17 @@ function renderSubscriptions() {
         ${alertSt ? `<div class="bg-amber-100 text-amber-900 border border-amber-300 px-3 py-1 rounded-xl text-[11px] font-black">⚠️ قرب انتهاء الباقة (${alertSt.lowHours ? 'أقل من ساعة' : ''}${alertSt.lowHours && alertSt.lowDays ? ' و' : ''}${alertSt.lowDays ? `متبقي ${alertSt.daysLeft} يوم` : ''})</div>` : ''}
         <div class="flex justify-between items-start">
           <div>
-            <h4 class="font-black text-slate-800">${s.customerName}</h4>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <h4 class="font-black text-slate-800">${s.customerName}</h4>
+              ${s.isShared ? '<span class="bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black px-2 py-0.5 rounded-full">👥 مشتركة</span>' : '<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">👤 فردية</span>'}
+            </div>
             <p class="text-xs text-sky-600 font-bold">${s.packageName}</p>
           </div>
-          <button onclick="deleteSubscription(${s.id})" class="text-rose-400 hover:text-rose-600 text-xs font-bold">حذف</button>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button onclick="openEditSubscriptionModal(${s.id})" title="تعديل تفاصيل ورصيد الباقة" class="text-amber-700 hover:text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition">✏️ تعديل</button>
+            <button onclick="toggleSubscriptionShared(${s.id})" title="تبديل بين باقة فردية ومشتركة" class="text-indigo-600 hover:text-indigo-800 bg-indigo-50 px-2 py-1 rounded-lg text-[11px] font-extrabold transition">${s.isShared ? 'تحويل لفردية' : 'مشتركة 👥'}</button>
+            <button onclick="deleteSubscription(${s.id})" class="text-rose-400 hover:text-rose-600 text-xs font-bold px-1">حذف</button>
+          </div>
         </div>
         ${s.freePerk ? `<div class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-1 rounded-xl text-xs font-extrabold">🎁 ${s.freePerk}</div>` : ''}
         <div class="bg-slate-50 p-3 rounded-xl space-y-1.5 text-xs font-extrabold">
@@ -5059,6 +5314,75 @@ function renderSubscriptions() {
       </div>
     `;
   }).join('') || '<p class="text-slate-400 text-sm col-span-full text-center py-8">لا توجد اشتراكات مفعلة حالياً</p>';
+}
+
+function openEditSubscriptionModal(id) {
+  if (!canWrite(false)) return;
+  const s = (appState.subscriptions || []).find(x => x.id === id);
+  if (!s) return;
+  const now = getTrueNow();
+  const daysLeft = s.expiresAt ? Math.max(0, Math.ceil((s.expiresAt - now) / 86400000)) : (Number(s.durationDays) || 30);
+
+  document.getElementById('editSubId').value = s.id;
+  document.getElementById('editSubCustomerLabel').textContent = `الزبون: ${s.customerName || '---'}`;
+  document.getElementById('editSubPackageName').value = s.packageName || '';
+  document.getElementById('editSubRemainingHours').value = Number(s.remainingHours || 0);
+  document.getElementById('editSubTotalHours').value = Number(s.totalHours || s.remainingHours || 0);
+  document.getElementById('editSubDaysLeft').value = daysLeft;
+  document.getElementById('editSubBillingMode').value = s.billingMode || '';
+  document.getElementById('editSubFreePerk').value = s.freePerk || '';
+  document.getElementById('editSubIsShared').checked = !!s.isShared;
+  openModal('editSubModal');
+}
+
+function saveEditedSubscription() {
+  if (!canWrite(false)) return;
+  const id = Number(document.getElementById('editSubId').value);
+  const s = (appState.subscriptions || []).find(x => x.id === id);
+  if (!s) return;
+
+  const pkgName = document.getElementById('editSubPackageName').value.trim();
+  const remH = Math.max(0, +(Number(document.getElementById('editSubRemainingHours').value) || 0).toFixed(2));
+  const totalH = Math.max(remH, +(Number(document.getElementById('editSubTotalHours').value) || remH || 1).toFixed(2));
+  const daysLeft = Math.max(0, Math.round(Number(document.getElementById('editSubDaysLeft').value) || 0));
+  const billingMode = document.getElementById('editSubBillingMode').value || '';
+  const freePerk = document.getElementById('editSubFreePerk').value.trim();
+  const isShared = !!document.getElementById('editSubIsShared').checked;
+
+  if (!pkgName) return alert('يرجى إدخال اسم الباقة');
+
+  const now = getTrueNow();
+  s.packageName = pkgName;
+  s.remainingHours = remH;
+  s.totalHours = totalH;
+  s.durationDays = Math.max(daysLeft, Number(s.durationDays) || daysLeft);
+  s.expiresAt = daysLeft > 0 ? (now + daysLeft * 86400000) : (now - 1000);
+  s.billingMode = billingMode;
+  s.freePerk = freePerk;
+  s.isShared = isShared;
+
+  if (typeof logAudit === 'function') {
+    logAudit('تعديل باقة مفعلة', `${s.customerName} — ${s.packageName} (متبقي: ${s.remainingHours}/${s.totalHours} سا، ${daysLeft} يوم${isShared ? '، مشتركة' : ''})`);
+  }
+
+  const cust = (appState.customers || []).find(c => c.id === s.customerId);
+  if (cust) mirrorSingleCustomer(cust);
+
+  if (typeof SoundFX !== 'undefined' && SoundFX.success) SoundFX.success();
+  closeModal('editSubModal');
+  pushStateToCloud();
+  renderAll();
+}
+
+function toggleSubscriptionShared(id) {
+  if (!canWrite(false)) return;
+  const s = appState.subscriptions.find(x => x.id === id);
+  if (!s) return;
+  s.isShared = !s.isShared;
+  const cust = appState.customers.find(c => c.id === s.customerId);
+  if (cust) mirrorSingleCustomer(cust);
+  pushStateToCloud();
+  renderAll();
 }
 
 function deleteSubscription(id) {
@@ -6897,7 +7221,7 @@ function renderLiveSessions() {
     const subAlert = bill.isSub ? getSubAlertStatus(bill.sub, now) : null;
     const subBadgeHtml = bill.isSub ? `
       <div id="subinfo-${s.id}" class="${subAlert ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-indigo-50 border-indigo-200 text-indigo-800'} border rounded-xl px-3 py-1.5 text-[11px] font-extrabold flex flex-wrap items-center justify-between gap-1">
-        <span>${subAlert ? '⚠️ ' : '🎫 '}${bill.sub.packageName} (فيها: ${bill.sub.remainingHours} س)</span>
+        <span>${subAlert ? '⚠️ ' : '🎫 '}${bill.sub.packageName}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span>
         <span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>
       </div>
     ` : '';
@@ -7170,7 +7494,7 @@ setInterval(() => {
     if (bill.isSub) {
       const subEl = document.getElementById(`subinfo-${s.id}`);
       if (subEl) {
-        subEl.innerHTML = `<span>🎫 ${bill.sub.packageName} (فيها: ${bill.sub.remainingHours} س)</span><span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>`;
+        subEl.innerHTML = `<span>🎫 ${bill.sub.packageName}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span><span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>`;
       }
     }
   });

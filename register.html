@@ -735,15 +735,22 @@ function calculateTimeCost(ms, hourlyRate) {
   return Math.max(500, Math.ceil(raw / 500) * 500);
 }
 
-function calculateSubDeductHours(elapsedMs, sub) {
+function calculateSubDeductHours(elapsedMs, sub, peopleCount = 1) {
   const mode = (sub && sub.billingMode) || (cloudData && cloudData.settings && cloudData.settings.subBillingMode) || 'minute';
+  const ppl = (sub && sub.isShared) ? Math.max(1, parseInt(peopleCount, 10) || 1) : 1;
+  let baseHours;
+  let label;
   if (mode === 'hour65') {
     const totalMins = Math.max(1, elapsedMs / 60000);
-    const hours = totalMins <= 65 ? 1 : (1 + Math.ceil((totalMins - 65) / 60));
-    return { hours, mode: 'hour65', label: 'ساعة ساعة (65 د)' };
+    baseHours = totalMins <= 65 ? 1 : (1 + Math.ceil((totalMins - 65) / 60));
+    label = 'ساعة ساعة (65 د)';
+  } else {
+    baseHours = Math.max(0.05, +(elapsedMs / 3600000).toFixed(2));
+    label = 'بالدقيقة الفعلية';
   }
-  const hours = Math.max(0.05, +(elapsedMs / 3600000).toFixed(2));
-  return { hours, mode: 'minute', label: 'بالدقيقة الفعلية' };
+  const hours = +(baseHours * ppl).toFixed(2);
+  if (ppl > 1) label += ` × ${ppl} أشخاص`;
+  return { hours, baseHours, peopleCount: ppl, mode, label };
 }
 
 function switchAuthMode(mode) {
@@ -1537,7 +1544,7 @@ function refreshMemberDashboard() {
     const totalSubH = Number(sub.totalHours || sub.remainingHours || 0);
     const subMode = sub.billingMode || (cloudData.settings && cloudData.settings.subBillingMode) || 'minute';
     const modeTxt = subMode === 'hour65' ? '⏳ نظام ساعة ساعة (65 د)' : '⏱️ بالدقيقة الفعلية';
-    document.getElementById('custSubName').textContent = `🎫 ${sub.packageName} (باقة ${totalSubH} ساعة)`;
+    document.getElementById('custSubName').textContent = `🎫 ${sub.packageName}${sub.isShared ? ' [مشتركة 👥]' : ''} (باقة ${totalSubH} ساعة)`;
     document.getElementById('custSubRemaining').textContent = `المتبقي: ${sub.remainingHours} من ${totalSubH} ساعة (${daysLeft} يوم)`;
     document.getElementById('custSubExtra').textContent = `${modeTxt}${sub.freePerk ? ' | 🎁 ' + sub.freePerk : ''}`;
   } else {
@@ -1590,14 +1597,16 @@ function updateCustomerLiveClock(session) {
 
   document.getElementById('custLiveTimer').textContent = formatDuration(elapsed);
   if (activeSub) {
-    const subDed = calculateSubDeductHours(elapsed, activeSub);
+    const ppl = activeSub.isShared ? Math.max(1, parseInt(session.peopleCount, 10) || 1) : 1;
+    const subDed = calculateSubDeductHours(elapsed, activeSub, ppl);
     const remNow = Number(activeSub.remainingHours) || 0;
     const totalSubH = Number(activeSub.totalHours || remNow);
     const deduct = Math.min(remNow, subDed.hours);
     const after = Math.max(0, +(remNow - subDed.hours).toFixed(2));
+    const pplTxt = activeSub.isShared ? ` 👥×${ppl}` : '';
     document.getElementById('custLiveTotal').textContent = ordersSum > 0
-      ? `${ordersSum.toLocaleString()} ل.س (طلبات) + ينسحب ${deduct} سا 🎫`
-      : `من الباقة 🎫 (ينسحب الآن ${deduct} ساعة)`;
+      ? `${ordersSum.toLocaleString()} ل.س (طلبات) + ينسحب ${deduct} سا 🎫${pplTxt}`
+      : `من الباقة 🎫${pplTxt} (ينسحب الآن ${deduct} ساعة)`;
     const remEl = document.getElementById('custSubRemaining');
     if (remEl) {
       const daysLeft = activeSub.expiresAt ? Math.max(0, Math.ceil((activeSub.expiresAt - now) / 86400000)) : (activeSub.durationDays || 30);
