@@ -1,27 +1,40 @@
 {
-  "name": "مركز الركن الهادئ | Quiet Corner",
+  "id": "./register.html",
+  "name": "مركز الركن الهادئ | بوابة الزبائن",
   "short_name": "الركن الهادئ",
-  "description": "بطاقة العضوية الذكية ومتابعة الجلسات والطلبات في مركز الركن الهادئ",
+  "description": "بطاقة العضوية الذكية ومتابعة الجلسة والطلبات والواي فاي في مركز الركن الهادئ للدراسة",
   "start_url": "./register.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0b1324",
-  "theme_color": "#0284c7",
   "dir": "rtl",
   "lang": "ar",
+  "background_color": "#0b192c",
+  "theme_color": "#0284c7",
   "icons": [
     {
       "src": "icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

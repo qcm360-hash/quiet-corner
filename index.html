@@ -142,7 +142,7 @@
   ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 </style>
-</head>
+<script src="/_aistudio-iframe.js?v=b4dec409"></script></head>
 <body class="min-h-screen flex flex-col lg:flex-row">
 
   <!-- ==================== ADMIN SPLASH SCREEN ==================== -->
@@ -467,6 +467,9 @@
             </select>
           </div>
         </div>
+
+        <!-- Stale Active Sessions (>14h) Alert -->
+        <div id="staleActiveSessionsAlert" class="hidden bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold"></div>
 
         <!-- Active & Checked-Out Sessions Grid -->
         <div id="liveSessionsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -1088,6 +1091,31 @@
           </div>
         </div>
 
+        <!-- Lean Multi-Laptop Sync: Archive Old Checked-Out Sessions -->
+        <div class="bg-gradient-to-l from-sky-50 to-indigo-50 p-5 rounded-2xl border border-sky-200 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 class="font-black text-slate-800 flex items-center gap-2"><span>⚡</span> إبقاء الجلسات الحالية والجديدة فقط (للمزامنة السريعة على لابتوبين)</h3>
+              <p class="text-xs text-slate-600 mt-1">يحفظ نسخة أرشيف JSON على جهازك أولاً، ثم يبقي الجلسات النشطة والجديدة فقط على السحابة دون المساس بالسجل المالي أو الزبائن — لتجنّب بطء السحابة أو عودة الجلسات القديمة عند فتح اللوحة على جهازين.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-black">
+              <span class="bg-white border border-emerald-200 text-emerald-700 px-3 py-1.5 rounded-xl">🟢 نشطة محمية: <span id="archiveActiveSessionsCount">0</span></span>
+              <span class="bg-white border border-amber-200 text-amber-800 px-3 py-1.5 rounded-xl">📦 منتهية للأرشفة: <span id="archiveCandidateSessionsCount">0</span></span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <select id="archiveSessionsKeepMode" onchange="updateSessionArchiveStatsUI()" class="px-3.5 py-2.5 bg-white border border-sky-200 rounded-xl text-xs font-extrabold text-slate-700 min-w-[260px]">
+              <option value="active_only">إبقاء الجلسات الحالية النشطة فقط (أرشفة كل المنتهية)</option>
+              <option value="today_and_active">إبقاء جلسات اليوم + النشطة (أرشفة ما قبل اليوم)</option>
+              <option value="last_7_days">إبقاء آخر 7 أيام + النشطة (أرشفة الأقدم)</option>
+            </select>
+            <button type="button" onclick="archiveOldSessionsAction()" class="bg-sky-600 hover:bg-sky-700 text-white font-black px-4 py-2.5 rounded-xl text-xs sm:text-sm shadow transition">
+              📦 تصدير الأرشيف وإبقاء الحالية فقط
+            </button>
+            <span id="archiveLastCutoffLabel" class="text-[11px] font-bold text-slate-500"></span>
+          </div>
+        </div>
+
         <!-- Closed Daily Reports Archive -->
         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <h3 class="font-black text-slate-800 flex items-center gap-2"><span>🗂️</span> أرشيف تقارير اليومية المغلقة (يمكنك حفظها كصورة في أي وقت)</h3>
@@ -1172,9 +1200,18 @@
             </div>
           </div>
 
+          <!-- Single-Device Cloud Bandwidth Saver Toggle -->
+          <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-start gap-3">
+            <input id="settingSingleDeviceMode" type="checkbox" class="w-5 h-5 mt-0.5 accent-emerald-600 cursor-pointer">
+            <label for="settingSingleDeviceMode" class="cursor-pointer space-y-1">
+              <span class="block text-sm font-black text-emerald-950">🛡️ وضع توفير السحابة (جهاز كاشير واحد فقط)</span>
+              <span class="block text-xs text-emerald-800">عند تفعيله: يتم إيقاف الفحص المتكرر للبيانات من أجهزة إدارية أخرى لتوفير رصيد Firebase (مع بقاء استقبال QR فعالاً). <b>تنبيه: اتركه غير مفعّل إذا كنت تفتح اللوحة على لابتوبين معاً.</b></span>
+            </label>
+          </div>
+
           <div>
             <button onclick="saveRatesSettings()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold py-2.5 px-6 rounded-xl shadow transition text-sm">
-              💾 حفظ إعدادات التسعير
+              💾 حفظ إعدادات التسعير والسحابة
             </button>
           </div>
         </div>
@@ -1981,13 +2018,20 @@ let appState = {
   ],
   posters: [],
   feedbacks: [],
+  deletedCustomerIds: [],
+  deletedOfferIds: [],
+  deletedVipTierIds: [],
+  deletedSessionIds: [],
+  sessionsArchivedBeforeTs: 0,
+  listsInitialized: false,
   settings: {
     hourlyRate: 5000,
     hallHourlyRate: 25000,
     roundUpAfter5Min: false,
     subBillingMode: "minute",
     qrUrl: "",
-    qrDoorScanMode: "notify"
+    qrDoorScanMode: "notify",
+    singleDeviceMode: false
   },
   packages: [
     { id: 1, name: "باقة 10 ساعات", hours: 10, durationDays: 15, price: 45000, freePerk: "" },
@@ -2552,6 +2596,31 @@ function pubMaskPhone(p) {
   return s.length > 5 ? s.slice(0, 2) + '•'.repeat(s.length - 5) + s.slice(-3) : s;
 }
 function stripTags(s, max) { return String(s == null ? '' : s).replace(/[<>]/g, ' ').trim().slice(0, max || 200); }
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function isSafeUrl(url) {
+  const u = String(url || '').trim();
+  return /^https?:\/\//i.test(u) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(u);
+}
+function saveAdminLocalBackup(stateObj) {
+  try {
+    const slimPosters = (stateObj.posters || []).map(p =>
+      p && String(p.image || '').startsWith('data:') ? { ...p, image: '' } : p
+    );
+    localStorage.setItem('qc_admin_state', JSON.stringify({ ...stateObj, posters: slimPosters }));
+  } catch (e) {
+    // Retry without posters/auditLog if browser localStorage quota is tight
+    try {
+      localStorage.setItem('qc_admin_state', JSON.stringify({ ...stateObj, posters: [], auditLog: [] }));
+    } catch (e2) {}
+  }
+}
 
 let mirrorBusy = false, mirrorQueued = null, mirrorCache = { m: {}, p: {}, pub: '', counter: 0 };
 
@@ -2594,6 +2663,9 @@ function buildPublicCustomerRecord(c, now = Date.now()) {
     customerId: sess.customerId,
     customerCode: sess.customerCode || c.code,
     startTime: sess.startTime,
+    isPaused: !!sess.isPaused,
+    pausedAt: sess.pausedAt || null,
+    totalPausedMs: Number(sess.totalPausedMs) || 0,
     peopleCount: Math.max(1, Number(sess.peopleCount) || 1),
     checkedOut: false,
     orders: (sess.orders || []).map(o => ({ name: o.name, price: o.price, time: o.time || '' }))
@@ -2648,7 +2720,7 @@ async function mirrorPublic(force) {
     const s = appState, now = Date.now(), upd = {}, newM = {}, newP = {};
     let maxN = 1000;
     const wifiActive = !!(s.wifi && s.wifi.active !== false && String(s.wifi.ssid || '').trim());
-    const pubObj = {
+    const pubCore = {
       wifi: wifiActive ? {
         active: true,
         ssid: s.wifi.ssid,
@@ -2663,15 +2735,18 @@ async function mirrorPublic(force) {
       vipTiers: Array.isArray(s.vipTiers) ? s.vipTiers : [],
       settings: { hourlyRate: (s.settings && s.settings.hourlyRate) || 5000, roundUpAfter5Min: !!(s.settings && s.settings.roundUpAfter5Min), subBillingMode: (s.settings && s.settings.subBillingMode) || 'minute', qrDoorScanMode: (s.settings && s.settings.qrDoorScanMode) || 'notify' }
     };
-    const pubJson = JSON.stringify(pubObj);
-    if (force || mirrorCache.pub !== pubJson) upd['pub'] = pubObj;
+    const pubJson = JSON.stringify(pubCore);
+    if (force || mirrorCache.pub !== pubJson) {
+      upd['pub'] = { ...pubCore, pubRev: now };
+    }
 
     const phoneScore = {};
     (s.customers || []).forEach(c => {
       const ck = pubCodeKey(c.code);
       if (!ck) return;
       const n = parseInt(String(c.code).replace(/\D/g, ''), 10);
-      if (!isNaN(n) && n >= maxN && n < 999999) maxN = n;
+      // Keep admin counter strictly in 1001..79999 so it never overlaps self-registration range (80000..98999)
+      if (!isNaN(n) && n >= maxN && n < 80000) maxN = n;
       const rec = buildPublicCustomerRecord(c, now);
       const json = JSON.stringify(rec);
       newM[ck] = json;
@@ -2690,6 +2765,29 @@ async function mirrorPublic(force) {
     });
     Object.keys(mirrorCache.m).forEach(k => { if (!(k in newM)) upd['members/' + k] = null; });
     Object.keys(mirrorCache.p).forEach(k => { if (!(k in newP)) upd['phones/' + k] = null; });
+
+    // Clean orphaned /members and /phones left in Firebase across admin reloads using shallow key-only queries
+    if (force) {
+      try {
+        const mu = await fbUrl('members');
+        const mr = await fetch(mu + (mu.includes('?') ? '&' : '?') + 'shallow=true');
+        if (mr.ok) {
+          const mKeys = await mr.json();
+          if (mKeys && typeof mKeys === 'object') {
+            Object.keys(mKeys).forEach(k => { if (!(k in newM)) upd['members/' + k] = null; });
+          }
+        }
+        const pu = await fbUrl('phones');
+        const pr = await fetch(pu + (pu.includes('?') ? '&' : '?') + 'shallow=true');
+        if (pr.ok) {
+          const pKeys = await pr.json();
+          if (pKeys && typeof pKeys === 'object') {
+            Object.keys(pKeys).forEach(k => { if (!(k in newP)) upd['phones/' + k] = null; });
+          }
+        }
+      } catch (shErr) {}
+    }
+
     const nextCounter = maxN + 1;
     if (force || mirrorCache.counter !== nextCounter) upd['counter'] = nextCounter;
 
@@ -2755,6 +2853,7 @@ async function mirrorPublic(force) {
 let inboxBusy = false;
 async function importInbox() {
   if (inboxBusy || isSyncing || pushInFlight) return;
+  if (document.visibilityState !== 'visible') return;
   const token = await fbToken();
   if (!token) return;
   inboxBusy = true;
@@ -2764,13 +2863,14 @@ async function importInbox() {
     const inbox = await r.json();
     if (!inbox) return;
     const del = {}; let changed = false;
+    const newlyMirroredCustomers = [];
     const qrMode = (appState.settings && appState.settings.qrDoorScanMode) || 'notify';
     const processQrCheckinItem = (x) => {
       if (qrMode === 'off' || !x || !x.code) return;
       const cleanCode = normCodeCompare(x.code);
       const cust = (appState.customers || []).find(c => normCodeCompare(c.code) === cleanCode);
       if (!cust) return;
-      mirrorSingleCustomer(cust);
+      newlyMirroredCustomers.push(cust);
       const alreadyActive = (appState.sessions || []).some(s =>
         s && !s.checkedOut && (String(s.customerId) === String(cust.id) || normCodeCompare(s.customerCode) === cleanCode)
       );
@@ -2778,17 +2878,18 @@ async function importInbox() {
       if (qrMode === 'notify') {
         showCheckInPrompt(cust, 'qr');
       } else {
+        const nowAuto = getTrueNow();
         appState.sessions.unshift({
           id: Number(x.ts) || Date.now(),
           customerId: cust.id,
           customerName: cust.name,
           customerCode: cust.code,
-          startTime: getTrueNow(),
+          startTime: nowAuto,
+          updatedAt: nowAuto,
           orders: [],
           checkedOut: false
         });
         changed = true;
-        mirrorSingleCustomer(cust);
         SoundFX.scanCheckIn();
         showScanToast(`دخول ذاتي via QR: ${cust.name}`, `كود #${cust.code} • تم تسجيل الدخول من بوستر الباب`, 'checkin');
       }
@@ -2803,22 +2904,53 @@ async function importInbox() {
       }
       const cleanCode = normCodeCompare(x.code);
       const rawPhone = String(x.phone || '').trim();
-      const normPhone = rawPhone && !rawPhone.includes('•') ? normalizeSyrianPhone(rawPhone) : '';
+      const hasRealPhone = rawPhone && !rawPhone.includes('•');
+      const normPhone = hasRealPhone ? normalizeSyrianPhone(rawPhone) : '';
+
+      const existingByPhone = normPhone ? (appState.customers || []).find(c => normalizeSyrianPhone(c.phone) === normPhone) : null;
       const existingById = x.id ? (appState.customers || []).find(c => String(c.id) === String(x.id)) : null;
       const existingByCode = (appState.customers || []).find(c => normCodeCompare(c.code) === cleanCode);
-      const existingByPhone = normPhone ? (appState.customers || []).find(c => normalizeSyrianPhone(c.phone) === normPhone) : null;
-      const existingCust = existingById || existingByCode || existingByPhone;
+
+      // Strict identity resolution: Phone -> ID (if phone doesn't conflict) -> Code (if no phone conflict)
+      let existingCust = existingByPhone;
+      if (!existingCust && existingById) {
+        const idPhone = normalizeSyrianPhone(existingById.phone || '');
+        if (!normPhone || !idPhone || idPhone === normPhone) existingCust = existingById;
+      }
+      if (!existingCust && existingByCode) {
+        const codePhone = normalizeSyrianPhone(existingByCode.phone || '');
+        if (!normPhone || !codePhone || codePhone === normPhone) existingCust = existingByCode;
+      }
+
       if (existingCust) {
-        mirrorSingleCustomer(existingCust);
+        newlyMirroredCustomers.push(existingCust);
         processQrCheckinItem({ code: existingCust.code, ts: x.ts });
         return;
       }
-      // Never create a duplicate customer from a masked-phone check-in ping
-      if (!x.name || rawPhone.includes('•')) return;
-      let code = String(x.code);
-      const newCustObj = { id: Number(x.id) || Date.now(), name: stripTags(x.name, 60), phone: normPhone || rawPhone, job: stripTags(x.job, 80), code, accumulatedHours: 0, totalLifetimeHours: 0, freeHours: 0 };
+
+      if (!x.name) return;
+      // If incoming code collides with a DIFFERENT existing customer, assign a fresh unique code instead of overwriting or dropping!
+      let finalCode = String(x.code);
+      if (existingByCode) {
+        finalCode = generateSimpleNumericCode(appState.customers);
+      }
+      const newCustObj = {
+        id: (x.id && !existingById) ? Number(x.id) : (Date.now() + Math.floor(Math.random() * 1000)),
+        name: stripTags(x.name, 60),
+        phone: normPhone || rawPhone,
+        job: stripTags(x.job, 80),
+        notes: !hasRealPhone ? 'بطاقة مستعادة من السحابة — يُفضل تأكيد رقم الموبايل' : '',
+        code: finalCode,
+        accumulatedHours: 0,
+        totalLifetimeHours: 0,
+        freeHours: 0
+      };
+      // Remove from deletedCustomerIds if they re-registered
+      if (Array.isArray(appState.deletedCustomerIds)) {
+        appState.deletedCustomerIds = appState.deletedCustomerIds.filter(did => String(did) !== String(newCustObj.id));
+      }
       appState.customers.push(newCustObj);
-      mirrorSingleCustomer(newCustObj);
+      newlyMirroredCustomers.push(newCustObj);
       changed = true;
       showCheckInPrompt(newCustObj, 'reg');
     });
@@ -2835,8 +2967,14 @@ async function importInbox() {
     });
     if (!Object.keys(del).length) return;
     let ok = true;
-    if (changed) { ok = await pushStateToCloud(); renderAll(); }
-    if (ok) await fetch(await fbUrl(''), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(del) });
+    if (changed) { ok = await pushStateToCloud(true); renderAll(); }
+    if (ok) {
+      await fetch(await fbUrl(''), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(del) });
+      // Mirror after pushStateToCloud succeeded so customers & phones indexes reflect any reassigned code
+      for (const mc of newlyMirroredCustomers) {
+        await mirrorSingleCustomer(mc);
+      }
+    }
   } catch (e) { console.warn('inbox import failed', e); }
   finally { inboxBusy = false; }
 }
@@ -2957,19 +3095,138 @@ function mergeByIdKeepBoth(localArr, cloudArr, deletedIdsSet) {
   return Array.from(map.values());
 }
 
+function isCloudDataInitialized(cloudData) {
+  if (!cloudData || typeof cloudData !== 'object') return false;
+  if (cloudData.listsInitialized === true) return true;
+  return (
+    Array.isArray(cloudData.customers) ||
+    Array.isArray(cloudData.daily) ||
+    Array.isArray(cloudData.sessions) ||
+    Array.isArray(cloudData.subscriptions) ||
+    Boolean(cloudData.settings && typeof cloudData.settings === 'object')
+  );
+}
+
+function reconcileCloudList(cloudList, defaultList, cloudInitialized, deletedIdsSet) {
+  if (Array.isArray(cloudList)) {
+    if (!deletedIdsSet || deletedIdsSet.size === 0) return cloudList;
+    return cloudList.filter(item => !item || item.id == null || !deletedIdsSet.has(String(item.id)));
+  }
+  return cloudInitialized ? [] : defaultList;
+}
+
+function getStartOfLocalDayMs(ts) {
+  const d = new Date(ts);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+}
+
+function getSessionArchiveCutoffTs(mode, nowTs) {
+  const todayStart = getStartOfLocalDayMs(nowTs);
+  if (mode === 'active_only') return nowTs + 1;
+  if (mode === 'last_7_days') return todayStart - 6 * 86400000;
+  return todayStart;
+}
+
+function getSessionFreshnessTs(s) {
+  return Math.max(
+    Number(s.updatedAt) || 0,
+    Number(s.endTime) || 0,
+    Number(s.pausedAt) || 0,
+    Number(s.startTime) || 0
+  );
+}
+
+function mergeSessionsTwoWay(localSessions, cloudSessions, deletedSessionIdsSet, archivedBeforeTs = 0) {
+  const shouldExclude = (s) => {
+    if (!s || s.id == null) return true;
+    if (deletedSessionIdsSet && deletedSessionIdsSet.has(String(s.id))) return true;
+    if (archivedBeforeTs > 0 && s.checkedOut) {
+      const refTs = Number(s.endTime) || Number(s.startTime) || 0;
+      if (refTs < archivedBeforeTs) return true;
+    }
+    return false;
+  };
+  const map = new Map();
+  const applyItem = (incoming, preferIncomingOnTie) => {
+    if (shouldExclude(incoming)) return;
+    const key = String(incoming.id);
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, incoming);
+      return;
+    }
+    if (!!existing.checkedOut !== !!incoming.checkedOut) {
+      map.set(key, incoming.checkedOut ? incoming : existing);
+      return;
+    }
+    const existingTs = getSessionFreshnessTs(existing);
+    const incomingTs = getSessionFreshnessTs(incoming);
+    if (incomingTs > existingTs) {
+      map.set(key, incoming);
+    } else if (incomingTs === existingTs) {
+      const existingOrders = Array.isArray(existing.orders) ? existing.orders.length : 0;
+      const incomingOrders = Array.isArray(incoming.orders) ? incoming.orders.length : 0;
+      if (incomingOrders > existingOrders || (incomingOrders === existingOrders && preferIncomingOnTie)) {
+        map.set(key, incoming);
+      }
+    }
+  };
+  (Array.isArray(cloudSessions) ? cloudSessions : []).forEach(s => applyItem(s, false));
+  (Array.isArray(localSessions) ? localSessions : []).forEach(s => applyItem(s, true));
+  return Array.from(map.values()).sort((a, b) => (Number(b.startTime) || 0) - (Number(a.startTime) || 0));
+}
+
+function partitionSessionsForArchive(sessions, mode, nowTs) {
+  const cutoffTs = getSessionArchiveCutoffTs(mode, nowTs);
+  const kept = [];
+  const archived = [];
+  (Array.isArray(sessions) ? sessions : []).forEach(s => {
+    if (!s) return;
+    if (!s.checkedOut) {
+      kept.push(s);
+      return;
+    }
+    const refTs = Number(s.endTime) || Number(s.startTime) || 0;
+    if (refTs < cutoffTs) archived.push(s);
+    else kept.push(s);
+  });
+  return { kept, archived, cutoffTs };
+}
+
+function findStaleActiveSessions(sessions, nowTs, maxHours = 14) {
+  const thresholdMs = Math.max(1, maxHours) * 3600000;
+  return (Array.isArray(sessions) ? sessions : []).filter(
+    s => s && !s.checkedOut && s.startTime && (nowTs - Number(s.startTime)) >= thresholdMs
+  );
+}
+
 function mergeCloudIntoLocal(cloudData) {
   if (!cloudData || typeof cloudData !== 'object') return;
-  // Merge customers: keep all customers from both laptops (never drop a newly registered customer)
-  appState.customers = mergeByIdKeepBoth(appState.customers, cloudData.customers);
-  // Merge subscriptions: keep active subscriptions added on the other laptop!
+  const mergedDeleted = Array.from(new Set([...(appState.deletedCustomerIds || []), ...(cloudData.deletedCustomerIds || [])].map(String))).slice(-100);
+  appState.deletedCustomerIds = mergedDeleted;
+  const deletedCustSet = new Set(mergedDeleted);
+  appState.deletedOfferIds = Array.from(new Set([...(appState.deletedOfferIds || []), ...(cloudData.deletedOfferIds || [])].map(String))).slice(-60);
+  appState.deletedVipTierIds = Array.from(new Set([...(appState.deletedVipTierIds || []), ...(cloudData.deletedVipTierIds || [])].map(String))).slice(-60);
+  appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []), ...(cloudData.deletedSessionIds || [])].map(String))).slice(-250);
+  appState.sessionsArchivedBeforeTs = Math.max(Number(appState.sessionsArchivedBeforeTs) || 0, Number(cloudData.sessionsArchivedBeforeTs) || 0);
+  const deletedOfferSet = new Set(appState.deletedOfferIds);
+  const deletedVipSet = new Set(appState.deletedVipTierIds);
+  const deletedSessionSet = new Set(appState.deletedSessionIds);
+  if (deletedOfferSet.size > 0 && Array.isArray(appState.loyaltyOffers)) {
+    appState.loyaltyOffers = appState.loyaltyOffers.filter(o => !o || o.id == null || !deletedOfferSet.has(String(o.id)));
+  }
+  if (deletedVipSet.size > 0 && Array.isArray(appState.vipTiers)) {
+    appState.vipTiers = appState.vipTiers.filter(t => !t || t.id == null || !deletedVipSet.has(String(t.id)));
+  }
+  // Merge customers: keep newly registered customers while honoring explicit deletions
+  appState.customers = mergeByIdKeepBoth(appState.customers, cloudData.customers, deletedCustSet);
+  // Merge subscriptions & conflict-safe 2-laptop sessions
   appState.subscriptions = mergeByIdKeepBoth(appState.subscriptions, cloudData.subscriptions);
-  // Merge sessions: keep sessions started on the other laptop!
   const cloudSessions = (cloudData.sessions || []).map(s => ({
     ...s,
     orders: Array.isArray(s.orders) ? s.orders : (s.orders ? Object.values(s.orders) : [])
   }));
-  appState.sessions = mergeByIdKeepBoth(appState.sessions, cloudSessions);
-  // Merge financial & archive logs by id
+  appState.sessions = mergeSessionsTwoWay(appState.sessions, cloudSessions, deletedSessionSet, appState.sessionsArchivedBeforeTs);
   appState.daily = mergeByIdKeepBoth(appState.daily, cloudData.daily);
   appState.withdrawals = mergeByIdKeepBoth(appState.withdrawals, cloudData.withdrawals);
   appState.closedDays = mergeByIdKeepBoth(appState.closedDays, cloudData.closedDays);
@@ -2999,11 +3256,17 @@ async function pushStateToCloud(skipUndoPush = false) {
 
   lastLocalMutationAt = Date.now();
   hasUnsyncedLocalChanges = true;
-  localStorage.setItem('qc_admin_state', currentSnapshot);
+  saveAdminLocalBackup(appState);
 
   if (pushInFlight) {
     pushPending = true;
     return true;
+  }
+
+  const preTok = await fbToken();
+  if (!preTok) {
+    updateCloudBadge('offline', 'وضع محلي مؤقت');
+    return false;
   }
 
   pushInFlight = true;
@@ -3012,20 +3275,21 @@ async function pushStateToCloud(skipUndoPush = false) {
   try {
     do {
       pushPending = false;
-      // Multi-laptop conflict protection: if another laptop pushed newer data, merge it BEFORE writing!
+      // Conflict protection: if remote rev is newer OR lastCloudRev is 0 (initial sync hasn't run yet), merge cloud first!
       const remoteRev = await fetchCloudRev();
-      if (remoteRev && lastCloudRev && remoteRev > lastCloudRev) {
+      if (remoteRev && (!lastCloudRev || remoteRev > lastCloudRev)) {
         try {
           const cr = await fetch(await fbUrl('qc_data'));
           if (cr.ok) {
             const latestCloud = await cr.json();
             if (latestCloud) mergeCloudIntoLocal(latestCloud);
+            lastCloudRev = remoteRev;
           }
         } catch (e) {}
       }
 
       const payloadStr = JSON.stringify(appState);
-      localStorage.setItem('qc_admin_state', payloadStr);
+      saveAdminLocalBackup(appState);
       let res = await fetch(await fbUrl('qc_data'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -3046,7 +3310,7 @@ async function pushStateToCloud(skipUndoPush = false) {
       if (res.ok) {
         const newRev = Date.now();
         lastCloudRev = newRev;
-        fetch(await fbUrl('qc_meta/rev'), {
+        await fetch(await fbUrl('qc_meta/rev'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newRev)
@@ -3078,11 +3342,16 @@ async function pushStateToCloud(skipUndoPush = false) {
 
 async function pullStateFromCloud(initial = false) {
   if (isSyncing || inboxBusy || pushInFlight) return;
+  if (!initial && document.visibilityState !== 'visible') return;
   if (!initial && hasUnsyncedLocalChanges) {
     await pushStateToCloud(true);
     return;
   }
   if (!initial && (Date.now() - lastLocalMutationAt) < 5500) return;
+  if (!initial && appState.settings && appState.settings.singleDeviceMode && lastCloudRev > 0) return;
+
+  const preTok = await fbToken();
+  if (!preTok) return;
 
   // Lightweight revision check on non-initial polls to save ~95% of Firebase Downloads!
   if (!initial && lastCloudRev) {
@@ -3114,32 +3383,50 @@ async function pullStateFromCloud(initial = false) {
         if (!initial && (hasUnsyncedLocalChanges || pushInFlight || inboxBusy || (Date.now() - lastLocalMutationAt) < 5500)) return;
         const incomingHash = JSON.stringify(cloudData);
         if (incomingHash !== lastCloudHash) {
+          const cloudInit = isCloudDataInitialized(cloudData);
+          const mergedDeletedOffers = Array.from(new Set([...(appState.deletedOfferIds || []), ...(cloudData.deletedOfferIds || [])].map(String))).slice(-60);
+          const mergedDeletedVips = Array.from(new Set([...(appState.deletedVipTierIds || []), ...(cloudData.deletedVipTierIds || [])].map(String))).slice(-60);
+          const mergedDeletedSessions = Array.from(new Set([...(appState.deletedSessionIds || []), ...(cloudData.deletedSessionIds || [])].map(String))).slice(-250);
+          const mergedArchivedBeforeTs = Math.max(Number(appState.sessionsArchivedBeforeTs) || 0, Number(cloudData.sessionsArchivedBeforeTs) || 0);
+          const normalizedCloudSessions = (cloudData.sessions || []).map(s => ({ ...s, orders: Array.isArray(s.orders) ? s.orders : (s.orders ? Object.values(s.orders) : []) }));
+          const nextSessions = mergeSessionsTwoWay(
+            hasUnsyncedLocalChanges ? (appState.sessions || []) : [],
+            normalizedCloudSessions,
+            new Set(mergedDeletedSessions),
+            mergedArchivedBeforeTs
+          );
           appState = {
             ...appState,
             ...cloudData,
+            listsInitialized: cloudInit || !!appState.listsInitialized,
+            deletedOfferIds: mergedDeletedOffers,
+            deletedVipTierIds: mergedDeletedVips,
+            deletedSessionIds: mergedDeletedSessions,
+            sessionsArchivedBeforeTs: mergedArchivedBeforeTs,
             customers: cloudData.customers || [],
-            sessions: (cloudData.sessions || []).map(s => ({ ...s, orders: Array.isArray(s.orders) ? s.orders : (s.orders ? Object.values(s.orders) : []) })),
+            sessions: nextSessions,
             hallSession: cloudData.hallSession ? { ...cloudData.hallSession, orders: Array.isArray(cloudData.hallSession.orders) ? cloudData.hallSession.orders : (cloudData.hallSession.orders ? Object.values(cloudData.hallSession.orders) : []) } : null,
             subscriptions: cloudData.subscriptions || [],
             daily: cloudData.daily || [],
             withdrawals: cloudData.withdrawals || [],
             hallReservations: cloudData.hallReservations || [],
             closedDays: cloudData.closedDays || [],
+            deletedCustomerIds: Array.isArray(cloudData.deletedCustomerIds) ? cloudData.deletedCustomerIds : (appState.deletedCustomerIds || []),
             users: Array.isArray(cloudData.users) ? cloudData.users : [],
-            loyaltyOffers: cloudData.loyaltyOffers || appState.loyaltyOffers,
+            loyaltyOffers: reconcileCloudList(cloudData.loyaltyOffers, appState.loyaltyOffers, cloudInit, new Set(mergedDeletedOffers)),
             milestone: { ...appState.milestone, ...(cloudData.milestone || {}) },
-            vipTiers: Array.isArray(cloudData.vipTiers) ? cloudData.vipTiers : appState.vipTiers,
+            vipTiers: reconcileCloudList(cloudData.vipTiers, appState.vipTiers, cloudInit, new Set(mergedDeletedVips)),
             wifi: { ...appState.wifi, ...(cloudData.wifi || {}) },
             announcements: cloudData.announcements || [],
             socialLinks: cloudData.socialLinks || [],
             posters: cloudData.posters || [],
             feedbacks: cloudData.feedbacks || [],
-            packages: cloudData.packages || appState.packages,
-            products: cloudData.products || appState.products,
+            packages: reconcileCloudList(cloudData.packages, appState.packages, cloudInit),
+            products: reconcileCloudList(cloudData.products, appState.products, cloudInit),
             settings: { ...appState.settings, ...(cloudData.settings || {}) }
           };
           lastCloudHash = incomingHash;
-          localStorage.setItem('qc_admin_state', lastCloudHash);
+          saveAdminLocalBackup(appState);
           syncAuthGate();
           if (!initial && isUserActivelyEditing()) {
             pendingDeferredRender = true;
@@ -3153,8 +3440,10 @@ async function pullStateFromCloud(initial = false) {
     }
   } catch (e) {
     if (initial) {
-      const cached = localStorage.getItem('qc_admin_state');
-      if (cached) appState = { ...appState, ...JSON.parse(cached) };
+      try {
+        const cached = localStorage.getItem('qc_admin_state');
+        if (cached) appState = { ...appState, ...JSON.parse(cached) };
+      } catch (ce) {}
       updateCloudBadge('offline', 'وضع محلي');
       renderAll();
     }
@@ -3216,13 +3505,16 @@ function openModal(id) {
 // ==================== BARCODE SCANNER HANDLER ====================
 function generateSimpleNumericCode(customersList) {
   let maxNum = 1000;
+  const used = new Set((customersList || []).map(c => String(c.code || '').trim()));
   (customersList || []).forEach(c => {
     const num = parseInt(String(c.code || '').replace(/\D/g, ''), 10);
-    if (!isNaN(num) && num >= maxNum && num < 999999) {
+    if (!isNaN(num) && num >= maxNum && num < 80000) {
       maxNum = num;
     }
   });
-  return String(maxNum + 1);
+  let next = maxNum + 1;
+  while (used.has(String(next))) next++;
+  return String(next);
 }
 
 // ==================== ACCOUNTING SOFTWARE SOUND ENGINE (WEB AUDIO API) ====================
@@ -3375,7 +3667,12 @@ function toggleSessionPause(event, sessionId) {
     session.pausedAt = now;
     SoundFX.click();
   }
+  session.updatedAt = now;
   pushStateToCloud();
+  if (session.customerId) {
+    const cust = (appState.customers || []).find(c => c.id === session.customerId);
+    if (cust) mirrorSingleCustomer(cust);
+  }
   renderLiveSessions();
   if (selectedSessionId === sessionId) {
     const btn = document.getElementById('btnModalPauseToggle');
@@ -3391,6 +3688,7 @@ function editSessionSeatInline() {
   const val = prompt('أدخل رقم الطاولة أو القسم (اتركه فارغاً للإزالة):', session.seat || '');
   if (val === null) return;
   session.seat = val.trim();
+  session.updatedAt = getTrueNow();
   const lbl = document.getElementById('modalSessionSeatLabel');
   if (lbl) lbl.textContent = session.seat || 'تحديد طاولة';
   pushStateToCloud();
@@ -3605,7 +3903,15 @@ function getSessionBillingInfo(session, nowTs = getTrueNow()) {
 
 // ==================== INTERACTIVE CHECK-IN PROMPT ====================
 let pendingCheckInQueue = [];
+try {
+  const savedQ = localStorage.getItem('qc_pending_checkin_queue');
+  if (savedQ) pendingCheckInQueue = JSON.parse(savedQ) || [];
+} catch (e) { pendingCheckInQueue = []; }
 let pendingCheckInCustomerId = null;
+
+function persistCheckInQueue() {
+  try { localStorage.setItem('qc_pending_checkin_queue', JSON.stringify(pendingCheckInQueue.slice(0, 30))); } catch (e) {}
+}
 
 function renderNextCheckInPrompt(playSound = false) {
   // Drop any queued items whose customer is already active or missing
@@ -3615,6 +3921,7 @@ function renderNextCheckInPrompt(playSound = false) {
     const isActive = (appState.sessions || []).some(s => s.customerId === c.id && !s.checkedOut);
     return !isActive;
   });
+  persistCheckInQueue();
 
   const banner = document.getElementById('checkInPromptBanner');
   if (pendingCheckInQueue.length === 0) {
@@ -3662,6 +3969,7 @@ function showCheckInPrompt(cust, reason = 'reg') {
   const alreadyQueued = pendingCheckInQueue.some(item => item.custId === cust.id);
   if (!alreadyQueued) {
     pendingCheckInQueue.push({ custId: cust.id, reason });
+    persistCheckInQueue();
   }
   renderNextCheckInPrompt(true);
 }
@@ -3669,6 +3977,7 @@ function showCheckInPrompt(cust, reason = 'reg') {
 function dismissCheckInPrompt() {
   if (pendingCheckInQueue.length > 0) {
     pendingCheckInQueue.shift();
+    persistCheckInQueue();
   }
   renderNextCheckInPrompt(false);
 }
@@ -3678,6 +3987,7 @@ function confirmPromptCheckIn() {
   const cust = (appState.customers || []).find(c => c.id === pendingCheckInCustomerId);
   if (pendingCheckInQueue.length > 0) {
     pendingCheckInQueue.shift();
+    persistCheckInQueue();
   }
   if (!cust) {
     renderNextCheckInPrompt(false);
@@ -3993,6 +4303,7 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
   session.pausedAt = null;
   session.checkedOut = true;
   session.endTime = now;
+  session.updatedAt = now;
   session.finalDuration = formatDuration(elapsed);
   session.discountAmount = discountSyp;
   session.finalAmount = grandTotal;
@@ -4101,13 +4412,15 @@ function confirmStartSession() {
     const cust = appState.customers.find(c => String(c.id) === String(custId));
     if (cust) startSessionForCustomer(cust, seat, peopleCount);
   } else if (guestName) {
+    const nowGuest = getTrueNow();
     appState.sessions.unshift({
       id: Date.now(),
       customerId: null,
       customerName: guestName,
       customerCode: 'زائر',
       seat,
-      startTime: getTrueNow(),
+      startTime: nowGuest,
+      updatedAt: nowGuest,
       totalPausedMs: 0,
       isPaused: false,
       pausedAt: null,
@@ -4141,6 +4454,7 @@ function startSessionForCustomer(customer, seat = '', peopleCount = null) {
   if ((customer.debtBalance || 0) > 0) {
     showScanToast(`⚠️ تنبيه ذمة على ${customer.name}`, `يوجد رصيد ذمة سابق بقيمة ${formatMoney(customer.debtBalance)}`, 'error');
   }
+  const nowStart = getTrueNow();
   appState.sessions.unshift({
     id: Date.now(),
     customerId: customer.id,
@@ -4148,7 +4462,8 @@ function startSessionForCustomer(customer, seat = '', peopleCount = null) {
     customerCode: customer.code,
     seat: seat || '',
     peopleCount: finalPeople,
-    startTime: getTrueNow(),
+    startTime: nowStart,
+    updatedAt: nowStart,
     totalPausedMs: 0,
     isPaused: false,
     pausedAt: null,
@@ -4177,12 +4492,14 @@ function openSessionDetail(sessionId) {
       const cust = appState.customers.find(c => c.id === session.customerId);
       if (cust) startSessionForCustomer(cust);
       else {
+        const nowReopen = getTrueNow();
         appState.sessions.unshift({
           id: Date.now(),
           customerId: null,
           customerName: session.customerName,
           customerCode: 'زائر',
-          startTime: getTrueNow(),
+          startTime: nowReopen,
+          updatedAt: nowReopen,
           orders: [],
           checkedOut: false
         });
@@ -4356,6 +4673,7 @@ function saveEditedStartTime() {
   const session = appState.sessions.find(s => s.id === selectedSessionId);
   if (!session) return;
   session.startTime = newTs;
+  session.updatedAt = getTrueNow();
   document.getElementById('modalSessionMeta').textContent = `الكود: ${session.customerCode} | وقت الدخول المعدّل: ${formatTime12(session.startTime, false)}`;
   document.getElementById('editStartTimeBox').classList.add('hidden');
   pushStateToCloud();
@@ -4368,14 +4686,16 @@ function addProductToSession(sessionId, productId) {
   const session = appState.sessions.find(s => s.id === sessionId);
   const prod = appState.products.find(p => p.id === productId);
   if (!session || !prod) return;
+  const nowOrd = getTrueNow();
   session.orders = session.orders || [];
   session.orders.push({
     id: Date.now() + Math.random(),
     productId: prod.id,
     name: prod.name,
     price: prod.price,
-    time: formatTime12(getTrueNow(), false)
+    time: formatTime12(nowOrd, false)
   });
+  session.updatedAt = nowOrd;
   decrementProductStock(prod.id);
   const apCust = (appState.customers || []).find(c => c.id === session.customerId);
   if (apCust) mirrorSingleCustomer(apCust);
@@ -4389,6 +4709,7 @@ function removeOrderFromSession(sessionId, orderIdx) {
   const session = appState.sessions.find(s => s.id === sessionId);
   if (!session) return;
   session.orders.splice(orderIdx, 1);
+  session.updatedAt = getTrueNow();
   const ordCust = (appState.customers || []).find(c => c.id === session.customerId);
   if (ordCust) mirrorSingleCustomer(ordCust);
   pushStateToCloud();
@@ -4402,6 +4723,7 @@ function adjustActiveSessionPeople(delta) {
   if (!session) return;
   const current = Math.max(1, parseInt(session.peopleCount, 10) || 1);
   session.peopleCount = Math.min(30, Math.max(1, current + delta));
+  session.updatedAt = getTrueNow();
   const pplCust = (appState.customers || []).find(c => c.id === session.customerId);
   if (pplCust) mirrorSingleCustomer(pplCust);
   updateModalSessionLiveNumbers();
@@ -4503,9 +4825,11 @@ function deleteActiveSessionMistake(event, sessionId) {
   const elapsed = getTrueNow() - session.startTime;
   if (!confirm(`هل تريد حذف جلسة "${session.customerName}" كـ (دخول بالخطأ) بدون احتساب أي مبلغ؟\n(المدة المنقضية: ${formatDuration(elapsed)})`)) return;
 
+  const nowMistake = getTrueNow();
   session.checkedOut = true;
   session.deletedByMistake = true;
-  session.endTime = getTrueNow();
+  session.endTime = nowMistake;
+  session.updatedAt = nowMistake;
   session.finalDuration = formatDuration(elapsed);
   session.finalAmount = 0;
 
@@ -4559,6 +4883,7 @@ function saveEditedCheckedOutSession() {
   s.finalAmount = newAmount;
   if (newDur) s.finalDuration = newDur;
   s.adminEditNote = note;
+  s.updatedAt = getTrueNow();
 
   if (txIdx !== -1) {
     appState.daily[txIdx].amount = newAmount;
@@ -4585,6 +4910,7 @@ function adminDeleteCheckedOutSession(event, sessionId) {
   if (txIdx !== -1) {
     appState.daily.splice(txIdx, 1);
   }
+  appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []).map(String), String(sessionId)])).slice(-250);
   appState.sessions = (appState.sessions || []).filter(x => x.id !== sessionId);
   SoundFX.remove();
   pushStateToCloud();
@@ -4594,6 +4920,7 @@ function adminDeleteCheckedOutSession(event, sessionId) {
 function removeCheckedOutCard(event, sessionId) {
   event.stopPropagation();
   if (!canWrite(false)) return;
+  appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []).map(String), String(sessionId)])).slice(-250);
   appState.sessions = appState.sessions.filter(s => s.id !== sessionId);
   pushStateToCloud();
   renderLiveSessions();
@@ -5118,7 +5445,7 @@ function checkoutHallBooking() {
   appState.daily.unshift({
     id: Date.now(),
     date: formatDateTime12(getTrueNow()),
-    isoDate: new Date(getTrueNow()).toISOString().slice(0, 10),
+    isoDate: getLocalIsoDate(getTrueNow()),
     type: 'حجز قاعة كاملة',
     title: `${hs.renterName} (${formatDuration(elapsed)})${discountSuffix}`,
     amount: netTotal
@@ -5402,7 +5729,7 @@ function exportCustomersToVcf() {
   const blob = new Blob([vcards], { type: 'text/vcard;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const todayStr = new Date(getTrueNow()).toISOString().slice(0, 10);
+  const todayStr = getLocalIsoDate(getTrueNow());
   a.href = url;
   a.download = `QuietCorner_Contacts_${todayStr}.vcf`;
   a.click();
@@ -5425,17 +5752,17 @@ function renderCustomersTable() {
     const isVip = msActive && totalH >= msHours;
     return `
       <tr class="hover:bg-slate-50 ${isVip ? 'bg-amber-50/40' : ''}">
-        <td class="p-4 font-mono font-black text-sky-600">${c.code}</td>
+        <td class="p-4 font-mono font-black text-sky-600">${escapeHtml(c.code)}</td>
         <td class="p-4 font-bold text-slate-800">
           <div>
-            ${c.name}
+            ${escapeHtml(c.name)}
             ${isVip ? '<span class="mr-1.5 inline-block bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black px-2 py-0.5 rounded-full">🏅 VIP</span>' : ''}
             ${(c.debtBalance || 0) > 0 ? `<span class="mr-1 inline-block bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-black px-2 py-0.5 rounded-full">📒 ذمة: ${formatMoney(c.debtBalance)}</span>` : ''}
           </div>
-          ${c.notes ? `<p class="text-[11px] text-amber-700 font-semibold mt-0.5">📝 ${c.notes}</p>` : ''}
+          ${c.notes ? `<p class="text-[11px] text-amber-700 font-semibold mt-0.5">📝 ${escapeHtml(c.notes)}</p>` : ''}
         </td>
-        <td class="p-4 text-slate-600" dir="ltr">${c.phone}</td>
-        <td class="p-4 text-slate-600">${c.job || '—'}</td>
+        <td class="p-4 text-slate-600" dir="ltr">${escapeHtml(c.phone)}</td>
+        <td class="p-4 text-slate-600">${escapeHtml(c.job || '—')}</td>
         <td class="p-4 font-bold text-amber-600">${totalH} ساعة</td>
         <td class="p-4 font-extrabold text-purple-600">${c.freeHours || 0} ساعة</td>
         <td class="p-4 flex items-center justify-center gap-1.5 flex-wrap">
@@ -5471,6 +5798,11 @@ function deleteCustomer(id) {
   if (!target) return;
   if (!confirm(`هل أنت متأكد من حذف الزبون "${target.name}" (${target.code}) نهائياً؟`)) return;
   appState.customers = appState.customers.filter(c => c.id !== id);
+  appState.deletedCustomerIds = Array.isArray(appState.deletedCustomerIds) ? appState.deletedCustomerIds : [];
+  if (!appState.deletedCustomerIds.some(d => String(d) === String(id))) {
+    appState.deletedCustomerIds.push(String(id));
+    if (appState.deletedCustomerIds.length > 100) appState.deletedCustomerIds.shift();
+  }
   const now = getTrueNow();
   (appState.sessions || []).forEach(s => {
     if (s.customerId === id && !s.checkedOut) {
@@ -5682,6 +6014,7 @@ function addLoyaltyOffer() {
     return alert('يرجى تعبئة عنوان العرض والساعات المطلوبة مع تحديد ساعات مجانية أو هدية/مشروب مجاني');
   }
 
+  appState.listsInitialized = true;
   appState.loyaltyOffers.push({
     id: Date.now(),
     title,
@@ -5702,6 +6035,7 @@ function addLoyaltyOffer() {
 
 function toggleLoyaltyOffer(id) {
   if (!canWrite(false)) return;
+  appState.listsInitialized = true;
   const o = appState.loyaltyOffers.find(x => x.id === id);
   if (o) o.active = !o.active;
   pushStateToCloud();
@@ -5710,7 +6044,11 @@ function toggleLoyaltyOffer(id) {
 
 function deleteLoyaltyOffer(id) {
   if (!canWrite(false)) return;
-  appState.loyaltyOffers = appState.loyaltyOffers.filter(x => x.id !== id);
+  if (!confirm('هل تريد حذف هذا العرض نهائياً؟')) return;
+  appState.listsInitialized = true;
+  appState.deletedOfferIds = Array.from(new Set([...(appState.deletedOfferIds || []).map(String), String(id)])).slice(-60);
+  appState.loyaltyOffers = appState.loyaltyOffers.filter(x => String(x.id) !== String(id));
+  SoundFX.remove();
   pushStateToCloud();
   renderLoyalty();
 }
@@ -5749,6 +6087,7 @@ function addVipTier() {
   if (!name || hours <= 0 || !reward) {
     return alert('يرجى تعبئة اسم فئة الـ VIP، عدد الساعات المطلوبة، والمكافأة لمرة واحدة.');
   }
+  appState.listsInitialized = true;
   appState.vipTiers = Array.isArray(appState.vipTiers) ? appState.vipTiers : [];
   appState.vipTiers.push({ id: Date.now(), name, hours, freeHours, reward, active: true });
   document.getElementById('vipTierNameInput').value = '';
@@ -5762,6 +6101,7 @@ function addVipTier() {
 
 function toggleVipTier(id) {
   if (!canWrite(false)) return;
+  appState.listsInitialized = true;
   const t = (appState.vipTiers || []).find(x => x.id === id);
   if (t) t.active = !t.active;
   pushStateToCloud();
@@ -5771,7 +6111,9 @@ function toggleVipTier(id) {
 function deleteVipTier(id) {
   if (!canWrite(false)) return;
   if (!confirm('هل تريد حذف فئة الـ VIP هذه؟')) return;
-  appState.vipTiers = (appState.vipTiers || []).filter(x => x.id !== id);
+  appState.listsInitialized = true;
+  appState.deletedVipTierIds = Array.from(new Set([...(appState.deletedVipTierIds || []).map(String), String(id)])).slice(-60);
+  appState.vipTiers = (appState.vipTiers || []).filter(x => String(x.id) !== String(id));
   pushStateToCloud();
   renderLoyalty();
 }
@@ -6189,7 +6531,7 @@ async function addOfferPoster() {
   try {
     let imageSrc = urlVal;
     if (file) {
-      imageSrc = await compressPosterImageFile(file, 960, 0.78);
+      imageSrc = await compressPosterImageFile(file, 720, 0.68);
     }
     appState.posters = appState.posters || [];
     appState.posters.unshift({
@@ -6264,8 +6606,8 @@ function renderCustomerPageControls() {
   document.getElementById('announcementsAdminList').innerHTML = (appState.announcements || []).map(a => `
     <div class="p-3 rounded-xl border ${a.active ? 'bg-sky-50/50 border-sky-200' : 'bg-slate-50 opacity-60'} flex justify-between items-start gap-2">
       <div>
-        <h5 class="font-extrabold text-sm text-slate-800">${a.title}</h5>
-        <p class="text-xs text-slate-600 mt-0.5">${a.body}</p>
+        <h5 class="font-extrabold text-sm text-slate-800">${escapeHtml(a.title)}</h5>
+        <p class="text-xs text-slate-600 mt-0.5">${escapeHtml(a.body)}</p>
       </div>
       <div class="flex gap-1.5 shrink-0">
         <button onclick="toggleAnnouncement(${a.id})" class="text-xs font-bold px-2 py-1 rounded bg-white border">${a.active ? 'إخفاء' : 'إظهار'}</button>
@@ -6277,8 +6619,8 @@ function renderCustomerPageControls() {
   document.getElementById('socialLinksAdminList').innerHTML = (appState.socialLinks || []).map(l => `
     <div class="p-2.5 rounded-xl border bg-slate-50 flex justify-between items-center text-xs">
       <div>
-        <span class="font-extrabold text-slate-800">${l.label}</span>
-        <span class="text-slate-400 mr-2" dir="ltr">${l.url}</span>
+        <span class="font-extrabold text-slate-800">${escapeHtml(l.label)}</span>
+        <span class="text-slate-400 mr-2" dir="ltr">${escapeHtml(l.url)}</span>
       </div>
       <button onclick="deleteSocialLink(${l.id})" class="text-rose-600 font-bold px-2">حذف</button>
     </div>
@@ -6289,18 +6631,18 @@ function renderCustomerPageControls() {
   if (pBadge) pBadge.textContent = `${posters.filter(p => p.active !== false).length} نشط / ${posters.length} إجمالي`;
   const pGrid = document.getElementById('postersAdminGrid');
   if (pGrid) {
-    pGrid.innerHTML = posters.map(p => `
+    pGrid.innerHTML = posters.filter(p => isSafeUrl(p.image)).map(p => `
       <div class="rounded-2xl border ${p.active !== false ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-slate-50 opacity-60'} overflow-hidden flex flex-col justify-between shadow-sm">
         <div class="aspect-[4/5] bg-slate-100 overflow-hidden relative">
-          <img src="${p.image}" alt="${p.title || ''}" class="w-full h-full object-cover">
+          <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.title || '')}" class="w-full h-full object-cover">
           <span class="absolute top-2 right-2 text-[10px] font-black px-2 py-0.5 rounded-full ${p.active !== false ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'}">
             ${p.active !== false ? 'ظاهر للزبائن' : 'مخفي'}
           </span>
         </div>
         <div class="p-3 space-y-2">
           <div>
-            <p class="font-black text-xs text-slate-800 truncate">${p.title || 'بوستر عرض'}</p>
-            <p class="text-[10px] text-slate-400 font-bold">${p.date || ''}</p>
+            <p class="font-black text-xs text-slate-800 truncate">${escapeHtml(p.title || 'بوستر عرض')}</p>
+            <p class="text-[10px] text-slate-400 font-bold">${escapeHtml(p.date || '')}</p>
           </div>
           <div class="flex items-center gap-1.5">
             <button onclick="toggleOfferPoster(${p.id})" class="flex-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold py-1 rounded-lg text-[11px]">${p.active !== false ? 'إخفاء' : 'إظهار'}</button>
@@ -6642,10 +6984,10 @@ function renderFeedbackTab() {
           <div class="text-3xl bg-slate-50 p-2 rounded-xl border">${em.icon}</div>
           <div>
             <div class="flex items-center gap-2">
-              <h4 class="font-extrabold text-slate-800 text-sm">${f.customerName || 'زبون'}</h4>
-              <span class="text-[11px] text-slate-400">${f.date || ''}</span>
+              <h4 class="font-extrabold text-slate-800 text-sm">${escapeHtml(f.customerName || 'زبون')}</h4>
+              <span class="text-[11px] text-slate-400">${escapeHtml(f.date || '')}</span>
             </div>
-            <p class="text-sm text-slate-700 mt-1">${f.message || 'تقييم بدون رسالة نصية'}</p>
+            <p class="text-sm text-slate-700 mt-1">${escapeHtml(f.message || 'تقييم بدون رسالة نصية')}</p>
           </div>
         </div>
         <button onclick="deleteFeedback(${f.id})" class="text-rose-400 hover:text-rose-600 text-xs font-bold">حذف</button>
@@ -6719,7 +7061,7 @@ function buildSummaryObjectForIsoDate(targetIso, closedByLabel = null, onlyOpenI
 }
 
 function buildTodaySummaryObject() {
-  const todayIso = new Date(getTrueNow()).toISOString().slice(0, 10);
+  const todayIso = getLocalIsoDate(getTrueNow());
   return buildSummaryObjectForIsoDate(todayIso, null, true);
 }
 
@@ -6804,7 +7146,7 @@ async function saveDailyReportAsImage() {
   try {
     const canvas = await html2canvas(card, { scale: 2, backgroundColor: '#ffffff' });
     const link = document.createElement('a');
-    const dateTag = activeReportPreview ? activeReportPreview.isoDate : new Date(getTrueNow()).toISOString().slice(0, 10);
+    const dateTag = activeReportPreview ? activeReportPreview.isoDate : getLocalIsoDate(getTrueNow());
     link.download = `تقرير_يومية_الركن_الهادئ_${dateTag}.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
@@ -7010,8 +7352,64 @@ function renderAnalyticsCards() {
   `;
 }
 
+function updateSessionArchiveStatsUI() {
+  const activeEl = document.getElementById('archiveActiveSessionsCount');
+  const candEl = document.getElementById('archiveCandidateSessionsCount');
+  const lastEl = document.getElementById('archiveLastCutoffLabel');
+  const modeSel = document.getElementById('archiveSessionsKeepMode');
+  const mode = modeSel ? modeSel.value : 'active_only';
+  const nowTs = getTrueNow();
+  const sessions = appState.sessions || [];
+  const activeCount = sessions.filter(s => s && !s.checkedOut).length;
+  const { archived } = partitionSessionsForArchive(sessions, mode, nowTs);
+  if (activeEl) activeEl.textContent = activeCount;
+  if (candEl) candEl.textContent = archived.length;
+  if (lastEl) {
+    const cutoff = Number(appState.sessionsArchivedBeforeTs) || 0;
+    lastEl.textContent = cutoff > 0 ? `آخر أرشفة: ${formatDateTime12(cutoff)}` : '';
+  }
+}
+
+async function archiveOldSessionsAction() {
+  if (!canWrite(true)) return;
+  const nowTs = getTrueNow();
+  const mode = document.getElementById('archiveSessionsKeepMode')?.value || 'active_only';
+  const { kept, archived, cutoffTs } = partitionSessionsForArchive(appState.sessions || [], mode, nowTs);
+  if (archived.length === 0) {
+    return alert('لا توجد جلسات منتهية قديمة مطابقة لهذا النطاق للأرشفة (الجلسات النشطة لا تُحذف أبداً).');
+  }
+  if (!confirm(`سيتم تنزيل ملف أرشيف JSON لعدد ${archived.length} جلسة منتهية ثم إزالتها من السحابة لتسريع المزامنة بين الأجهزة، مع إبقاء ${kept.length} جلسة (الحالية والجديدة فقط) دون المساس بالتقارير المالية أو الصندوق. متابعة؟`)) {
+    return;
+  }
+
+  const archiveObj = {
+    app: 'QuietCorner_Sessions_Archive',
+    exportedAt: new Date(nowTs).toISOString(),
+    mode,
+    cutoffTs,
+    count: archived.length,
+    sessions: archived
+  };
+  const blob = new Blob([JSON.stringify(archiveObj, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `QuietCorner_Sessions_Archive_${getLocalIsoDate(nowTs)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+
+  appState.sessions = kept;
+  appState.sessionsArchivedBeforeTs = Math.max(Number(appState.sessionsArchivedBeforeTs) || 0, cutoffTs);
+  logAudit('أرشفة جلسات قديمة', `أرشفة ${archived.length} جلسة منتهية (${mode}) وإبقاء ${kept.length} جلسة نشطة/جديدة`);
+  SoundFX.success();
+  await pushStateToCloud(true);
+  renderAll();
+  alert(`✅ تم حفظ ملف الأرشيف وإبقاء ${kept.length} جلسة حالية وجديدة فقط! جميع الأجهزة ستتزامن مع القائمة المخففة الآن.`);
+}
+
 function renderReportsTab() {
   renderAnalyticsCards();
+  updateSessionArchiveStatsUI();
   const isFullAdmin = currentLoggedUser && currentLoggedUser.role === 'admin';
   const archiveGrid = document.getElementById('closedDaysArchiveGrid');
   const closed = appState.closedDays || [];
@@ -7144,6 +7542,8 @@ function renderSettingsTab() {
   document.getElementById('settingHourlyRate').value = appState.settings.hourlyRate || 5000;
   document.getElementById('settingHallRate').value = appState.settings.hallHourlyRate || 25000;
   document.getElementById('settingRoundUp5Min').checked = !!appState.settings.roundUpAfter5Min;
+  const sdm = document.getElementById('settingSingleDeviceMode');
+  if (sdm) sdm.checked = !!appState.settings.singleDeviceMode;
   const subMode = appState.settings.subBillingMode || 'minute';
   const rMin = document.getElementById('subBillingModeMinute');
   const rH65 = document.getElementById('subBillingModeHour65');
@@ -7223,11 +7623,13 @@ function saveRatesSettings() {
   appState.settings.hourlyRate = Number(document.getElementById('settingHourlyRate').value) || 5000;
   appState.settings.hallHourlyRate = Number(document.getElementById('settingHallRate').value) || 25000;
   appState.settings.roundUpAfter5Min = document.getElementById('settingRoundUp5Min').checked;
+  const sdmEl = document.getElementById('settingSingleDeviceMode');
+  if (sdmEl) appState.settings.singleDeviceMode = sdmEl.checked;
   const subModeRadio = document.querySelector('input[name="subBillingMode"]:checked');
   appState.settings.subBillingMode = subModeRadio ? subModeRadio.value : 'minute';
   pushStateToCloud();
   renderAll();
-  alert('تم حفظ إعدادات التسعير بنجاح!');
+  alert('تم حفظ إعدادات التسعير والسحابة بنجاح!');
 }
 
 function addPackageTemplate() {
@@ -7253,6 +7655,7 @@ function addPackageTemplate() {
 
 function deletePackageTemplate(id) {
   if (!canWrite(true)) return;
+  appState.listsInitialized = true;
   appState.packages = appState.packages.filter(p => p.id !== id);
   pushStateToCloud();
   renderSettingsTab();
@@ -7323,6 +7726,7 @@ function saveEditedProduct() {
 
 function deleteProductItem(id) {
   if (!canWrite(true)) return;
+  appState.listsInitialized = true;
   appState.products = appState.products.filter(p => p.id !== id);
   pushStateToCloud();
   renderSettingsTab();
@@ -7412,6 +7816,22 @@ function renderLiveSessions() {
     document.getElementById('kpiHallStatus').className = 'text-lg font-black text-emerald-600 mt-1.5';
     hallBadge.textContent = 'متاحة';
     hallBanner.classList.add('hidden');
+  }
+
+  const staleBox = document.getElementById('staleActiveSessionsAlert');
+  if (staleBox) {
+    const staleList = findStaleActiveSessions(activeSessions, now, 14);
+    if (staleList.length > 0) {
+      const names = staleList.slice(0, 3).map(s => escapeHtml(s.customerName || s.customerCode)).join('، ') + (staleList.length > 3 ? ` (+${staleList.length - 3})` : '');
+      staleBox.classList.remove('hidden');
+      staleBox.innerHTML = `
+        <span>⏰ تنبيه: توجد <b>${staleList.length}</b> جلسة مفتوحة منذ أكثر من 14 ساعة (${names}) — ربما نُسي تسجيل خروجها.</span>
+        <button type="button" onclick="const s=document.getElementById('liveSessionSortSelect'); if(s){s.value='oldest'; renderLiveSessions();}" class="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1 rounded-xl text-[11px] font-black transition">ترتيب بالأقدم</button>
+      `;
+    } else {
+      staleBox.classList.add('hidden');
+      staleBox.innerHTML = '';
+    }
   }
 
   const grid = document.getElementById('liveSessionsGrid');
@@ -7845,16 +8265,45 @@ setInterval(() => {
   if (selectedSessionId) updateModalSessionLiveNumbers();
 }, 1000);
 
-// Poll cloud every 4 seconds
-setInterval(() => pullStateFromCloud(false), 4000);
-setInterval(importInbox, 5000);
+// Visibility-aware cloud polling (optimized intervals to save Firebase bandwidth)
+setInterval(() => {
+  if (document.visibilityState === 'visible') pullStateFromCloud(false);
+}, 10000);
+setInterval(() => {
+  if (document.visibilityState === 'visible') importInbox();
+}, 8000);
+let lastAdminFocusSync = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Date.now() - lastAdminFocusSync > 4000) {
+    lastAdminFocusSync = Date.now();
+    importInbox();
+    pullStateFromCloud(false);
+  }
+});
 
 // Initial Boot
 window.addEventListener('DOMContentLoaded', async () => {
   updateSoundToggleUI();
   const cached = localStorage.getItem('qc_admin_state');
   if (cached) {
-    try { appState = { ...appState, ...JSON.parse(cached) }; } catch(e) {}
+    try {
+      const parsed = JSON.parse(cached);
+      const localInit = isCloudDataInitialized(parsed);
+      const cachedArchivedBefore = Number(parsed.sessionsArchivedBeforeTs) || 0;
+      const cachedDeletedSet = new Set((parsed.deletedSessionIds || []).map(String));
+      appState = {
+        ...appState,
+        ...parsed,
+        listsInitialized: localInit || !!appState.listsInitialized,
+        sessionsArchivedBeforeTs: cachedArchivedBefore,
+        deletedSessionIds: Array.from(cachedDeletedSet),
+        sessions: mergeSessionsTwoWay([], parsed.sessions || [], cachedDeletedSet, cachedArchivedBefore),
+        loyaltyOffers: reconcileCloudList(parsed.loyaltyOffers, appState.loyaltyOffers, localInit, new Set((parsed.deletedOfferIds || []).map(String))),
+        vipTiers: reconcileCloudList(parsed.vipTiers, appState.vipTiers, localInit, new Set((parsed.deletedVipTierIds || []).map(String))),
+        packages: reconcileCloudList(parsed.packages, appState.packages, localInit),
+        products: reconcileCloudList(parsed.products, appState.products, localInit)
+      };
+    } catch(e) {}
   }
   const savedUser = sessionStorage.getItem('qc_logged_user');
   if (savedUser) {
@@ -7870,12 +8319,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   syncAuthGate();
   updateHeaderClock();
   renderAll();
+  renderNextCheckInPrompt(false);
   if (!fbAuth || !fbAuth.refreshToken) {
     showFbAuth(true);
   } else {
     const tok = await fbToken();
     if (tok) {
       await pullStateFromCloud(true);
+      await importInbox();
       mirrorPublic(true);
     } else if (!fbAuth || !fbAuth.refreshToken) {
       showFbAuth(true);
@@ -8007,12 +8458,12 @@ function renderAuditLog() {
   box.innerHTML = logs.map(l => `
     <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
       <div>
-        <span class="font-black text-slate-800">${l.action}</span>
-        <span class="text-slate-600 font-bold mr-1">— ${l.details}</span>
+        <span class="font-black text-slate-800">${escapeHtml(l.action)}</span>
+        <span class="text-slate-600 font-bold mr-1">— ${escapeHtml(l.details)}</span>
       </div>
       <div class="text-[11px] font-bold text-slate-400 flex items-center gap-2">
-        <span class="bg-sky-50 text-sky-700 px-2 py-0.5 rounded-md">${l.user}</span>
-        <span>${l.time}</span>
+        <span class="bg-sky-50 text-sky-700 px-2 py-0.5 rounded-md">${escapeHtml(l.user)}</span>
+        <span>${escapeHtml(l.time)}</span>
       </div>
     </div>
   `).join('');
@@ -8084,7 +8535,7 @@ function mergeWithAnotherSession() {
 
   const src = others[idx];
   const now = getTrueNow();
-  const srcElapsed = Math.max(0, (src.paused ? (src.pausedAt || now) : now) - src.startTime - (src.pausedMs || 0));
+  const srcElapsed = getSessionElapsedMs(src, now);
   const srcTimeCost = calculateTimeCost(srcElapsed, appState.settings.hourlyRate || 5000);
 
   target.orders = Array.isArray(target.orders) ? target.orders : [];
@@ -8097,6 +8548,8 @@ function mergeWithAnotherSession() {
     target.orders.push({ ...o, name: `🔗 ${o.name} (${src.customerName})` });
   });
 
+  target.updatedAt = now;
+  appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []).map(String), String(src.id)])).slice(-250);
   appState.sessions = appState.sessions.filter(s => s.id !== src.id);
   logAudit('دمج جلسة', `تم دمج حساب ${src.customerName} داخل حساب ${target.customerName}`);
   pushStateToCloud();
@@ -8160,15 +8613,15 @@ function renderHeaderCustomerSuggestions(rawQuery) {
     const activeSess = (appState.sessions || []).find(s => s.customerId === c.id && !s.checkedOut);
     const hasSub = (appState.subscriptions || []).some(s => s.customerId === c.id && Number(s.remainingHours) > 0 && (!s.expiresAt || s.expiresAt > getTrueNow()));
     return `
-      <button type="button" onclick="selectHeaderCustomerForCheckIn('${String(c.code).replace(/'/g, '')}')"
+      <button type="button" onclick="selectHeaderCustomerForCheckIn('${escapeHtml(String(c.code).replace(/'/g, ''))}')"
         class="w-full px-3.5 py-2.5 hover:bg-sky-50 text-right flex items-center justify-between gap-2 transition">
         <div class="min-w-0">
           <div class="font-black text-slate-800 text-xs sm:text-sm truncate flex items-center gap-1.5">
-            <span>${c.name}</span>
-            <span class="font-mono text-[11px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-md">#${c.code}</span>
+            <span>${escapeHtml(c.name)}</span>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-md">#${escapeHtml(c.code)}</span>
             ${hasSub ? '<span class="text-[10px] bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded-md">🎫 باقة</span>' : ''}
           </div>
-          <div class="text-[11px] font-bold text-slate-400 mt-0.5">${c.phone || ''}${c.job ? ' • ' + c.job : ''}</div>
+          <div class="text-[11px] font-bold text-slate-400 mt-0.5">${escapeHtml(c.phone || '')}${c.job ? ' • ' + escapeHtml(c.job) : ''}</div>
         </div>
         <span class="shrink-0 text-[11px] font-black px-2.5 py-1 rounded-xl ${activeSess ? 'bg-emerald-100 text-emerald-700 border border-emerald-200' : 'bg-sky-500 text-white shadow-sm'}">
           ${activeSess ? '🟢 فتح الجلسة' : '➕ تسجيل دخول'}

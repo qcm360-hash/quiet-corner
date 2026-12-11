@@ -189,7 +189,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" sizes="192x192" href="icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
-</head>
+<script src="/_aistudio-iframe.js?v=b4dec409"></script></head>
 <body class="pb-10 px-4 relative overflow-x-hidden">
 
   <!-- ==================== ANIMATED SPLASH SCREEN ==================== -->
@@ -377,10 +377,10 @@
       <div id="liveSessionCard" class="hidden qc-fade-up qc-live-glow glass-card rounded-3xl p-4 border-2 border-sky-500/70 space-y-3">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
-            <h3 class="font-black text-slate-800 text-sm">جلستك نشطة الآن</h3>
+            <span id="custSessionDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
+            <h3 id="custSessionStatusTitle" class="font-black text-slate-800 text-sm">جلستك نشطة الآن</h3>
           </div>
-          <span class="text-[10px] bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full font-bold"><i data-lucide="shield-check" class="w-3 h-3 ml-1 text-sky-600"></i> توقيت موثق</span>
+          <span id="custSessionStatusBadge" class="text-[10px] bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full font-bold"><i data-lucide="shield-check" class="w-3 h-3 ml-1 text-sky-600"></i> توقيت موثق</span>
         </div>
 
         <div class="bg-gradient-to-l from-[#0b192c] via-[#0c4a6e] to-[#0284c7] text-white rounded-2xl p-3.5 grid grid-cols-2 gap-3 text-center border border-sky-300/40 shadow-md">
@@ -885,50 +885,111 @@ function saveMemberCache(memberObj) {
   try {
     if (memberObj && memberObj.c) {
       localStorage.setItem('qc_saved_member_cache', JSON.stringify(memberObj));
+      localStorage.setItem('qc_saved_customer_code', String(memberObj.c.code || ''));
+      if (memberObj.c.id != null) localStorage.setItem('qc_saved_customer_id', String(memberObj.c.id));
     }
   } catch (e) {}
 }
 
+const PUB_CACHE_KEY = 'qc_pub_cache_v1';
+const PUB_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes to save Firebase bandwidth
 let lastPubSyncAt = 0;
 let isCustomerSyncing = false;
+let lastQrCheckInSentAt = 0;
+let lastFocusSyncAt = 0;
 
-async function syncWithCloud(forcePub = false) {
+function hydratePubCache() {
+  try {
+    const raw = localStorage.getItem(PUB_CACHE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.data && typeof parsed.ts === 'number') {
+      pubData = parsed.data;
+      lastPubSyncAt = parsed.ts;
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+function persistPubCache(data, ts) {
+  try {
+    localStorage.setItem(PUB_CACHE_KEY, JSON.stringify({ data, ts }));
+  } catch (e) {}
+}
+
+function getCustSessionElapsedMs(session, nowTs = getTrueNow()) {
+  if (!session || !session.startTime) return 0;
+  const endRef = session.checkedOut && session.endTime ? session.endTime : nowTs;
+  const totalPaused = Number(session.totalPausedMs) || 0;
+  const currentPause = (session.isPaused && session.pausedAt) ? Math.max(0, endRef - session.pausedAt) : 0;
+  return Math.max(0, endRef - session.startTime - totalPaused - currentPause);
+}
+
+async function syncWithCloud(forceMember = false, forcePub = false) {
   if (isCustomerSyncing) return false;
-  if (!forcePub && document.visibilityState !== 'visible') return false;
+  if (!forceMember && !forcePub && document.visibilityState !== 'visible') return false;
   isCustomerSyncing = true;
   let memberOk = false;
   try {
     const nowMs = Date.now();
-    // 1) Fetch member FIRST (highest priority: live session & package) so slow /pub never blocks it
+    if (!pubData) hydratePubCache();
+
+    // 1) Fetch member FIRST (tiny JSON payload, high priority)
     if (currentCustomer && currentCustomer.code) {
       try {
         let targetCode = String(currentCustomer.code);
         const savedPhone = localStorage.getItem('qc_saved_customer_phone');
-        if (forcePub && savedPhone && isValidSyrianPhone(savedPhone)) {
+        const savedId = localStorage.getItem('qc_saved_customer_id') || (currentCustomer.id != null ? String(currentCustomer.id) : '');
+        // Only resolve phone -> code on manual/initial refresh AND when phone wasn't cleared by a code-based login
+        if ((forceMember || forcePub) && savedPhone && isValidSyrianPhone(savedPhone)) {
           try {
             const latestCode = await dbGet('phones/' + pKey(savedPhone));
             if (latestCode && String(latestCode) !== targetCode) {
-              targetCode = String(latestCode);
-              localStorage.setItem('qc_saved_customer_code', targetCode);
+              const candidateMember = await dbGet('members/' + cKey(latestCode));
+              // Safety check: only follow code update if same customer ID or no saved ID conflict
+              if (candidateMember && candidateMember.c && (!savedId || String(candidateMember.c.id) === String(savedId))) {
+                targetCode = String(latestCode);
+                currentMember = candidateMember;
+                currentCustomer = candidateMember.c;
+                saveMemberCache(candidateMember);
+                memberOk = true;
+              }
             }
           } catch (pe2) {}
         }
-        const m = await dbGet('members/' + cKey(targetCode));
-        if (m && m.c) {
-          currentMember = m;
-          currentCustomer = m.c;
-          saveMemberCache(m);
-          memberOk = true;
+        if (!memberOk) {
+          const m = await dbGet('members/' + cKey(targetCode));
+          if (m && m.c) {
+            // Protect against unexpected code collision overwriting a different person locally
+            if (!savedId || !m.c.id || String(m.c.id) === String(savedId)) {
+              currentMember = m;
+              currentCustomer = m.c;
+              saveMemberCache(m);
+              memberOk = true;
+            }
+          }
         }
       } catch (me) {
         console.warn("Member sync retry...", me);
       }
     }
-    // 2) Fetch /pub (posters, announcements, wifi) independently
-    if (forcePub || !pubData || (nowMs - lastPubSyncAt) >= 60000) {
+
+    // 2) Fetch /pub ONLY when forced, missing, cache older than 30 min, OR tiny 13-byte pubRev changed
+    let shouldFetchPub = forcePub || !pubData || (nowMs - lastPubSyncAt) >= PUB_CACHE_TTL_MS;
+    if (!shouldFetchPub && pubData && (nowMs - lastPubSyncAt) >= 120000) {
+      try {
+        const remotePubRev = await dbGet('pub/pubRev');
+        if (remotePubRev && Number(remotePubRev) !== Number(pubData.pubRev || 0)) {
+          shouldFetchPub = true;
+        }
+      } catch (revErr) {}
+    }
+    if (shouldFetchPub) {
       try {
         pubData = (await dbGet('pub')) || {};
         lastPubSyncAt = nowMs;
+        persistPubCache(pubData, nowMs);
         if (!currentCustomer) memberOk = true;
       } catch (pe) {
         console.warn("Pub sync retry...", pe);
@@ -1295,7 +1356,13 @@ async function loginExistingCustomerByPhone() {
     saveMemberCache(member);
     buildCloudData(member);
     localStorage.setItem('qc_saved_customer_code', currentCustomer.code);
-    if (isValidSyrianPhone(normPhone)) localStorage.setItem('qc_saved_customer_phone', normPhone);
+    if (currentCustomer.id != null) localStorage.setItem('qc_saved_customer_id', String(currentCustomer.id));
+    // Clear stale previous phone if user explicitly logged in via card code
+    if (isValidSyrianPhone(normPhone)) {
+      localStorage.setItem('qc_saved_customer_phone', normPhone);
+    } else {
+      localStorage.removeItem('qc_saved_customer_phone');
+    }
     showMemberCard();
     pendingQrAutoCheckIn = false;
     await triggerAutoSelfCheckIn(currentCustomer, currentMember, true, isValidSyrianPhone(normPhone) ? normPhone : null);
@@ -1346,13 +1413,20 @@ async function submitCustomerRegistration() {
       }
     }
 
-    // 2) reserve a free card code (the database refuses to overwrite an existing one)
-    const counter = parseInt(await dbGet('counter'), 10);
-    let cand = Math.max(1001, isNaN(counter) ? 1001 : counter);
+    // 2) Allocate non-colliding self-reg code (80000..98999) and check slot is empty BEFORE PUT!
+    const startCand = 80001 + Math.floor(Math.random() * 14000);
     let code = null, rec = null;
-    for (let i = 0; i < 40; i++, cand++) {
+    for (let i = 0; i < 40; i++) {
+      const cand = 80001 + ((startCand - 80001 + i) % 18998);
+      try {
+        const existingSlot = await dbGet('members/' + cand);
+        if (existingSlot && existingSlot.c) continue; // Slot occupied — never overwrite!
+      } catch (chkErr) {
+        // Ignore transient check failure and let PUT rule decide
+      }
+      const uniqueId = Math.floor(getTrueNow()) * 100 + Math.floor(Math.random() * 100);
       const body = {
-        c: { id: Math.floor(getTrueNow()), name, phone: maskPhone(phone), job, code: String(cand), accumulatedHours: 0, totalLifetimeHours: 0, freeHours: 0 }
+        c: { id: uniqueId, name, phone: maskPhone(phone), job, code: String(cand), accumulatedHours: 0, totalLifetimeHours: 0, freeHours: 0 }
       };
       const put = await fetch(`${FIREBASE_DB_URL}/members/${cand}.json`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
@@ -1362,7 +1436,7 @@ async function submitCustomerRegistration() {
     }
     if (!code) throw new Error('no free code');
 
-    // 3) hand the full record (with the real phone) to the admin inbox, then index the phone
+    // 3) Hand the full record (with the real phone) to the admin inbox, then index the phone
     const inb = await fetch(`${FIREBASE_DB_URL}/inbox/reg.json`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: rec.c.id, name, phone, job, code, ts: Math.floor(getTrueNow()) })
@@ -1377,6 +1451,7 @@ async function submitCustomerRegistration() {
     saveMemberCache(rec);
     buildCloudData(rec);
     localStorage.setItem('qc_saved_customer_code', currentCustomer.code);
+    localStorage.setItem('qc_saved_customer_id', String(currentCustomer.id));
     localStorage.setItem('qc_saved_customer_phone', phone);
     showMemberCard();
     pendingQrAutoCheckIn = false;
@@ -1460,6 +1535,7 @@ async function triggerAutoSelfCheckIn(cust, memberObj, forceSend = false, realPh
     });
     if (res.ok) {
       sessionStorage.setItem(guardKey, String(Date.now()));
+      lastQrCheckInSentAt = Date.now();
       if (banner) {
         banner.classList.remove('hidden');
         if (qrMode === 'auto') {
@@ -1528,7 +1604,11 @@ function refreshMemberDashboard() {
   // 1. Loyalty & Hours (Supports choosing ONE active offer + free drinks/perks)
   document.getElementById('custFreeHours').textContent = currentCustomer.freeHours || 0;
   const activeOffers = (cloudData.loyaltyOffers || []).filter(o => o.active);
-  const localChosenId = localStorage.getItem('qc_chosen_offer_id') || currentCustomer.selectedOfferId;
+  const storedOfferId = localStorage.getItem('qc_chosen_offer_id');
+  if (storedOfferId && !activeOffers.some(o => String(o.id) === String(storedOfferId))) {
+    try { localStorage.removeItem('qc_chosen_offer_id'); } catch (e) {}
+  }
+  const localChosenId = (storedOfferId && activeOffers.some(o => String(o.id) === String(storedOfferId))) ? storedOfferId : currentCustomer.selectedOfferId;
   let activeOffer = activeOffers.find(o => String(o.id) === String(localChosenId)) || activeOffers[0];
   const acc = currentCustomer.accumulatedHours || 0;
 
@@ -1557,7 +1637,7 @@ function refreshMemberDashboard() {
       !s.checkedOut && (String(s.customerId) === String(currentCustomer.id) || String(s.customerCode) === String(currentCustomer.code))
     );
     const currentProgressHours = isSingle
-      ? (activeSessForOffer ? +(Math.max(0, getTrueNow() - activeSessForOffer.startTime) / 3600000).toFixed(2) : 0)
+      ? (activeSessForOffer ? +(getCustSessionElapsedMs(activeSessForOffer, getTrueNow()) / 3600000).toFixed(2) : 0)
       : acc;
     const rewardTxt = `${activeOffer.freeHours > 0 ? activeOffer.freeHours + ' مجاناً' : ''}${activeOffer.freeHours > 0 && activeOffer.freePerk ? ' + ' : ''}${activeOffer.freePerk ? activeOffer.freePerk : ''}`;
     document.getElementById('loyaltyProgressBox').classList.remove('hidden');
@@ -1640,8 +1720,24 @@ function refreshMemberDashboard() {
 
 function updateCustomerLiveClock(session) {
   const now = getTrueNow();
-  const elapsed = Math.max(0, now - session.startTime);
-  const hoursSpent = +(elapsed / 3600000).toFixed(2);
+  const elapsed = getCustSessionElapsedMs(session, now);
+  const isPaused = !!session.isPaused;
+  const statusDot = document.getElementById('custSessionDot');
+  const statusTitle = document.getElementById('custSessionStatusTitle');
+  const statusBadge = document.getElementById('custSessionStatusBadge');
+  if (statusDot) {
+    statusDot.className = isPaused
+      ? 'w-2.5 h-2.5 rounded-full bg-amber-500'
+      : 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping';
+  }
+  if (statusTitle) statusTitle.textContent = isPaused ? 'جلستك متوقفة مؤقتاً (استراحة)' : 'جلستك نشطة الآن';
+  if (statusBadge) {
+    statusBadge.className = isPaused
+      ? 'text-[10px] bg-amber-100 text-amber-800 px-2.5 py-1 rounded-full font-black'
+      : 'text-[10px] bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full font-bold';
+    statusBadge.innerHTML = isPaused ? '⏸️ في استراحة' : '<i data-lucide="shield-check" class="w-3 h-3 ml-1 text-sky-600"></i> توقيت موثق';
+  }
+
   const hourlyRate = (cloudData.settings && cloudData.settings.hourlyRate) || 5000;
   const ordersSum = (session.orders || []).reduce((s, o) => s + o.price, 0);
   const activeSub = (cloudData.subscriptions || []).find(s =>
@@ -1718,6 +1814,7 @@ function updateCustomerLiveClock(session) {
 
 function logoutCustomerCard() {
   localStorage.removeItem('qc_saved_customer_code');
+  localStorage.removeItem('qc_saved_customer_id');
   localStorage.removeItem('qc_saved_member_cache');
   localStorage.removeItem('qc_saved_customer_phone');
   currentCustomer = null;
@@ -1785,20 +1882,44 @@ setInterval(() => {
   }
 }, 1000);
 
-// Smart visibility-aware sync (every 7s only while screen is active; /pub refreshes once per minute)
-setInterval(() => syncWithCloud(false), 5000);
+// Low-bandwidth adaptive visibility-aware sync (10s post-scan, 15s active session, 45s idle)
+function getAdaptivePollIntervalMs() {
+  if (lastQrCheckInSentAt && (Date.now() - lastQrCheckInSentAt) < 120000) return 10000;
+  const hasActiveSess = !!(currentMember && currentMember.session && !currentMember.session.checkedOut);
+  return hasActiveSess ? 15000 : 45000;
+}
+
+let adaptivePollTimer = null;
+function scheduleNextAdaptivePoll() {
+  clearTimeout(adaptivePollTimer);
+  adaptivePollTimer = setTimeout(async () => {
+    if (document.visibilityState === 'visible' && currentCustomer) {
+      await syncWithCloud(false, false);
+    }
+    scheduleNextAdaptivePoll();
+  }, getAdaptivePollIntervalMs());
+}
+
+function triggerFocusCooldownSync() {
+  if (document.visibilityState !== 'visible') return;
+  const now = Date.now();
+  if (now - lastFocusSyncAt < 8000) return;
+  lastFocusSyncAt = now;
+  syncWithCloud(false, false);
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncWithCloud(false);
+  if (document.visibilityState === 'visible') triggerFocusCooldownSync();
 });
-window.addEventListener('pageshow', () => { syncWithCloud(false); });
-window.addEventListener('focus', () => { syncWithCloud(false); });
+window.addEventListener('pageshow', triggerFocusCooldownSync);
+window.addEventListener('focus', triggerFocusCooldownSync);
 
 async function manualRefreshCustomerData() {
   const btn = document.getElementById('btnManualCustRefresh');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري التحديث...'; }
   isCustomerSyncing = false;
   try {
-    const ok = await syncWithCloud(true);
+    const ok = await syncWithCloud(true, true);
     if (ok) {
       const hasSess = !!(currentMember && currentMember.session && !currentMember.session.checkedOut);
       showNetBanner(hasSess ? '✅ تم التحديث — جلستك نشطة الآن' : '✅ تم التحديث من السحابة بنجاح', false);
@@ -1818,8 +1939,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.history.replaceState({}, '', window.location.pathname);
   }
 
+  hydratePubCache();
+  if (pubData) {
+    buildCloudData(currentMember);
+    renderPublicWidgets();
+  }
+
   const savedCode = localStorage.getItem('qc_saved_customer_code');
-  // 1) Instant UI: show cached member card immediately if available so slow internet never blocks the customer
+  // 1) Instant UI: show cached member card immediately if available
   let showedFromCache = false;
   if (savedCode) {
     try {
@@ -1835,17 +1962,13 @@ window.addEventListener('DOMContentLoaded', async () => {
     } catch (e) {}
   }
 
-  // 2) Sync fresh public data & member record from Firebase
-  await syncWithCloud(true);
+  // 2) Sync member record (and /pub only if cache expired > 30m)
+  await syncWithCloud(true, false);
+  scheduleNextAdaptivePoll();
+
   if (savedCode) {
     try {
-      const m = await dbGet('members/' + cKey(savedCode));
-      if (m && m.c) {
-        currentMember = m;
-        currentCustomer = m.c;
-        saveMemberCache(m);
-        buildCloudData(m);
-        showMemberCard();
+      if (currentMember && currentMember.c) {
         if (isQrScan) {
           await triggerAutoSelfCheckIn(currentCustomer, currentMember);
         }
@@ -1870,7 +1993,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 // ==================== DARK MODE, OFFER PICKER & POMODORO ====================
 function toggleCustomerDarkMode() {
   const isDark = document.body.classList.toggle('dark-mode');
-  localStorage.setItem('qc_cust_dark_mode', isDark ? '1' : '0');
+  try { localStorage.setItem('qc_cust_dark_mode', isDark ? '1' : '0'); } catch (e) {}
   const btn = document.getElementById('btnDarkModeToggle');
   if (btn) btn.textContent = isDark ? '☀️' : '🌙';
 }
@@ -1883,10 +2006,10 @@ if (localStorage.getItem('qc_cust_dark_mode') === '1') {
 }
 
 function selectCustomerOffer(offerId) {
-  localStorage.setItem('qc_chosen_offer_id', String(offerId));
+  try { localStorage.setItem('qc_chosen_offer_id', String(offerId)); } catch (e) {}
   if (currentCustomer) currentCustomer.selectedOfferId = Number(offerId);
   refreshMemberDashboard();
-  showNetBanner('✅ تم اختيار عرضك المفضل بنجاح!', false);
+  showNetBanner('✅ تم اختيار عرضك المفضل — أخبر الكاشير بالعرض عند المحاسبة!', false);
 }
 
 let pomoMode = 'work';
