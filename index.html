@@ -792,6 +792,18 @@
           </div>
         </div>
 
+        <!-- Staff & Shift Breakdown (Today Open Drawer) -->
+        <div id="cashboxShiftSummaryBox" class="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-black text-slate-800 text-sm sm:text-base flex items-center gap-2"><span>👥</span> ملخص الدخل حسب الكاشير والوردية (اليوم المفتوح)</h3>
+              <p class="text-[11px] text-slate-500">يوضح إجمالي وصافي كل موظف وفترتي الصباح (قبل 4 عصراً) والمساء</p>
+            </div>
+            <div id="cashboxShiftPills" class="flex flex-wrap items-center gap-2"></div>
+          </div>
+          <div id="cashboxStaffBreakdownGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+        </div>
+
         <!-- Add Withdrawal Form -->
         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           <h3 class="font-black text-slate-800 text-base flex items-center gap-2"><span>➕</span> تسجيل مسحوب جديد (معاش / فاتورة / مصروف)</h3>
@@ -1857,6 +1869,14 @@
           <div id="repWithdrawalsDetailList" class="space-y-1 text-[11px]"></div>
         </div>
 
+        <div id="repStaffShiftBox" class="hidden bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="font-black text-slate-700 text-[11px]">👥 ملخص حسب الكاشير والوردية:</p>
+            <div id="repShiftBadges" class="flex flex-wrap gap-1.5"></div>
+          </div>
+          <div id="repStaffList" class="space-y-1 text-[11px]"></div>
+        </div>
+
         <!-- Net Total Remaining in Today's Cashbox -->
         <div class="bg-emerald-600 text-white p-4 rounded-2xl flex items-center justify-between">
           <div>
@@ -2740,6 +2760,14 @@ async function mirrorPublic(force) {
       announcements: s.announcements || [],
       socialLinks: s.socialLinks || [],
       posters: (s.posters || []).filter(p => p.active !== false),
+      products: (s.products || []).filter(p => p && p.name).map(p => ({
+        id: p.id,
+        name: p.name,
+        price: Number(p.price) || 0,
+        icon: p.icon || '☕',
+        category: getProductCategory(p),
+        inStock: p.stock === undefined || p.stock === null || p.stock === '' || Number(p.stock) > 0
+      })),
       loyaltyOffers: s.loyaltyOffers || [],
       milestone: s.milestone || {},
       vipTiers: Array.isArray(s.vipTiers) ? s.vipTiers : [],
@@ -3314,11 +3342,113 @@ function partitionSessionsForArchive(sessions, mode, nowTs) {
   return { kept, archived, cutoffTs };
 }
 
-function findStaleActiveSessions(sessions, nowTs, maxHours = 14) {
+function findStaleActiveSessions(sessions, nowTs, maxHours = 10) {
   const thresholdMs = Math.max(1, maxHours) * 3600000;
   return (Array.isArray(sessions) ? sessions : []).filter(
     s => s && !s.checkedOut && s.startTime && (nowTs - Number(s.startTime)) >= thresholdMs
   );
+}
+
+function getShiftPeriod(ts = getTrueNow()) {
+  const d = new Date(Number(ts) || Date.now());
+  return d.getHours() < 16 ? 'صباحي' : 'مسائي';
+}
+
+function getCurrentStaffMeta(ts = getTrueNow()) {
+  const label = (typeof currentLoggedUser !== 'undefined' && currentLoggedUser && currentLoggedUser.label)
+    ? String(currentLoggedUser.label).trim()
+    : 'المدير';
+  const role = (typeof currentLoggedUser !== 'undefined' && currentLoggedUser && currentLoggedUser.role)
+    ? String(currentLoggedUser.role)
+    : 'admin';
+  return {
+    staffName: label || 'المدير',
+    staffRole: role,
+    shiftPeriod: getShiftPeriod(ts)
+  };
+}
+
+function summarizeDailyByStaffAndShift({ daily = [], withdrawals = [] } = {}) {
+  const safeDaily = toArraySafe(daily);
+  const safeWd = toArraySafe(withdrawals);
+  const staffMap = new Map();
+  const shiftMap = new Map();
+
+  const ensureStaff = (name) => {
+    const key = String(name || '').trim() || 'غير محدد';
+    let row = staffMap.get(key);
+    if (!row) {
+      row = { staffName: key, revenue: 0, withdrawalsToday: 0, withdrawalsGeneral: 0, net: 0, txCount: 0, wdCount: 0 };
+      staffMap.set(key, row);
+    }
+    return row;
+  };
+  const ensureShift = (shift) => {
+    const key = String(shift || '').trim() || 'غير محدد';
+    let row = shiftMap.get(key);
+    if (!row) {
+      row = { shiftPeriod: key, revenue: 0, withdrawalsToday: 0, withdrawalsGeneral: 0, net: 0, txCount: 0, wdCount: 0 };
+      shiftMap.set(key, row);
+    }
+    return row;
+  };
+
+  let grossRevenue = 0;
+  let withdrawalsToday = 0;
+  let withdrawalsGeneral = 0;
+
+  safeDaily.forEach(tx => {
+    if (!tx) return;
+    const amt = Number(tx.amount) || 0;
+    grossRevenue += amt;
+    const sRow = ensureStaff(tx.staffName || 'غير محدد');
+    sRow.revenue += amt;
+    sRow.txCount += 1;
+    const shRow = ensureShift(tx.shiftPeriod || 'غير محدد');
+    shRow.revenue += amt;
+    shRow.txCount += 1;
+  });
+
+  safeWd.forEach(w => {
+    if (!w) return;
+    const amt = Number(w.amount) || 0;
+    const sRow = ensureStaff(w.staffName || w.by || 'غير محدد');
+    const shRow = ensureShift(w.shiftPeriod || 'غير محدد');
+    sRow.wdCount += 1;
+    shRow.wdCount += 1;
+    if (w.source === 'today') {
+      withdrawalsToday += amt;
+      sRow.withdrawalsToday += amt;
+      shRow.withdrawalsToday += amt;
+    } else {
+      withdrawalsGeneral += amt;
+      sRow.withdrawalsGeneral += amt;
+      shRow.withdrawalsGeneral += amt;
+    }
+  });
+
+  staffMap.forEach(r => { r.net = r.revenue - r.withdrawalsToday; });
+  shiftMap.forEach(r => { r.net = r.revenue - r.withdrawalsToday; });
+
+  const byStaff = Array.from(staffMap.values()).sort(
+    (a, b) => b.revenue - a.revenue || b.net - a.net || a.staffName.localeCompare(b.staffName, 'ar')
+  );
+  const shiftOrder = { 'صباحي': 0, 'مسائي': 1, 'غير محدد': 2 };
+  const byShift = Array.from(shiftMap.values()).sort(
+    (a, b) => (shiftOrder[a.shiftPeriod] ?? 9) - (shiftOrder[b.shiftPeriod] ?? 9)
+  );
+
+  return {
+    byStaff,
+    byShift,
+    totals: {
+      grossRevenue,
+      withdrawalsToday,
+      withdrawalsGeneral,
+      netTotal: grossRevenue - withdrawalsToday,
+      txCount: safeDaily.length
+    }
+  };
 }
 
 function mergeCloudIntoLocal(cloudData) {
@@ -3883,8 +4013,8 @@ function getSubAlertStatus(sub, nowTs = getTrueNow()) {
   if (!sub) return null;
   const rem = Number(sub.remainingHours) || 0;
   const daysLeft = sub.expiresAt ? Math.ceil((sub.expiresAt - nowTs) / 86400000) : 99;
-  if (rem <= 1 || daysLeft <= 2) {
-    return { lowHours: rem <= 1, lowDays: daysLeft <= 2, daysLeft: Math.max(0, daysLeft), rem };
+  if (rem <= 2 || daysLeft <= 2) {
+    return { lowHours: rem <= 2, lowDays: daysLeft <= 2, daysLeft: Math.max(0, daysLeft), rem };
   }
   return null;
 }
@@ -3956,7 +4086,8 @@ function payCustomerDebt(custId) {
     isoDate: getLocalIsoDate(now),
     type: 'تسديد ذمة',
     title: `تسديد ذمة - ${cust.name} (متبقي: ${formatMoney(cust.debtBalance)})`,
-    amount: actualPay
+    amount: actualPay,
+    ...getCurrentStaffMeta(now)
   });
   SoundFX.scanCheckOut();
   pushStateToCloud();
@@ -4184,9 +4315,11 @@ function confirmPromptCheckIn() {
     renderNextCheckInPrompt(false);
     return;
   }
-  startSessionForCustomer(cust);
+  const checkInRes = startSessionForCustomer(cust);
   SoundFX.success();
-  showScanToast(`✅ تم تسجيل دخول: ${cust.name}`, `كود #${cust.code} • بدأ احتساب الجلسة`, 'checkin');
+  if (!checkInRes || !checkInRes.hasAlert) {
+    showScanToast(`✅ تم تسجيل دخول: ${cust.name}`, `كود #${cust.code} • بدأ احتساب الجلسة`, 'checkin');
+  }
   renderNextCheckInPrompt(false);
 }
 
@@ -4482,7 +4615,8 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
       isoDate: getLocalIsoDate(now),
       type: 'جلسة دراسة',
       title: `${session.customerName} - ${note}${discountSuffix}`,
-      amount: grandTotal
+      amount: grandTotal,
+      ...getCurrentStaffMeta(now)
     });
     session.dailyTxId = dailyTxId;
   }
@@ -4549,13 +4683,16 @@ function handleBarcodeScan(rawVal, fromCamera = false) {
     }
   } else {
     if (!canWrite(false)) return;
-    startSessionForCustomer(customer);
+    const checkInRes = startSessionForCustomer(customer);
+    if (!checkInRes) return;
     SoundFX.scanCheckIn();
-    showScanToast(
-      `تم تسجيل دخول: ${customer.name}`,
-      `كود العضوية: #${customer.code} • بدأ العداد الآن`,
-      'checkin'
-    );
+    if (!checkInRes.hasAlert) {
+      showScanToast(
+        `تم تسجيل دخول: ${customer.name}`,
+        `كود العضوية: #${customer.code} • بدأ العداد الآن`,
+        'checkin'
+      );
+    }
     if (!fromCamera) switchTab('live');
   }
 }
@@ -4622,12 +4759,13 @@ function confirmStartSession() {
 }
 
 function startSessionForCustomer(customer, seat = '', peopleCount = null) {
-  if (!canWrite(false)) return;
+  if (!canWrite(false)) return null;
   if (appState.sessions.some(s => s.customerId === customer.id && !s.checkedOut)) {
     alert('هذا الزبون لديه جلسة نشطة حالياً!');
-    return;
+    return null;
   }
-  const activeSub = getActiveCustomerSub(customer.id);
+  const nowStart = getTrueNow();
+  const activeSub = getActiveCustomerSub(customer.id, nowStart);
   let finalPeople = 1;
   if (activeSub && activeSub.isShared) {
     if (peopleCount !== null && peopleCount !== undefined) {
@@ -4635,14 +4773,33 @@ function startSessionForCustomer(customer, seat = '', peopleCount = null) {
     } else {
       const ans = prompt(`👥 "${customer.name}" لديه باقة مشتركة (${activeSub.packageName}).
 كم عدد الأشخاص الجالسين معه الآن (شاملاً هو)؟`, '1');
-      if (ans === null) return; // cancelled
+      if (ans === null) return null; // cancelled
       finalPeople = Math.max(1, parseInt(ans, 10) || 1);
     }
   }
-  if ((customer.debtBalance || 0) > 0) {
-    showScanToast(`⚠️ تنبيه ذمة على ${customer.name}`, `يوجد رصيد ذمة سابق بقيمة ${formatMoney(customer.debtBalance)}`, 'error');
+
+  const hasDebt = (customer.debtBalance || 0) > 0;
+  const subAlert = activeSub ? getSubAlertStatus(activeSub, nowStart) : null;
+  const alertParts = [];
+  if (hasDebt) {
+    alertParts.push(`ذمة سابقة بقيمة ${formatMoney(customer.debtBalance)}`);
   }
-  const nowStart = getTrueNow();
+  if (subAlert) {
+    if (subAlert.lowHours && subAlert.lowDays) {
+      alertParts.push(`باقة "${activeSub.packageName}" متبقٍ فيها ${subAlert.rem} س وتنتهي خلال ${subAlert.daysLeft} يوم`);
+    } else if (subAlert.lowHours) {
+      alertParts.push(`باقة "${activeSub.packageName}" متبقٍ فيها ${subAlert.rem} ساعة فقط`);
+    } else {
+      alertParts.push(`باقة "${activeSub.packageName}" تنتهي خلال ${subAlert.daysLeft} يوم`);
+    }
+  }
+  if (alertParts.length > 0) {
+    const toastTitle = hasDebt && subAlert
+      ? `⚠️ تنبيه ذمة وتجديد باقة: ${customer.name}`
+      : (hasDebt ? `⚠️ تنبيه ذمة على ${customer.name}` : `⏰ تنبيه تجديد باقة: ${customer.name}`);
+    showScanToast(toastTitle, alertParts.join(' • ') + ' — يُنصح بالتجديد عند الخروج', 'error');
+  }
+
   appState.sessions.unshift({
     id: Date.now(),
     customerId: customer.id,
@@ -4661,6 +4818,7 @@ function startSessionForCustomer(customer, seat = '', peopleCount = null) {
   mirrorSingleCustomer(customer);
   pushStateToCloud();
   renderAll();
+  return { started: true, hasAlert: alertParts.length > 0 };
 }
 
 function openSessionDetail(sessionId) {
@@ -5656,7 +5814,8 @@ function checkoutHallBooking() {
     isoDate: getLocalIsoDate(nowEnd),
     type: 'حجز قاعة كاملة',
     title: `${hs.renterName} (${formatDuration(elapsed)})${discountSuffix}`,
-    amount: netTotal
+    amount: netTotal,
+    ...getCurrentStaffMeta(nowEnd)
   });
   appState.hallSession = null;
   appState.hallSessionEndedAt = nowEnd;
@@ -6083,7 +6242,8 @@ function confirmNewSubscription() {
     isoDate: getLocalIsoDate(now),
     type: 'اشتراك باقة',
     title: `${cust.name} - ${pkg.name}${isShared ? ' [مشتركة 👥]' : ''} (${days} يوم)`,
-    amount: pkg.price
+    amount: pkg.price,
+    ...getCurrentStaffMeta(now)
   });
 
   if (typeof logAudit === 'function') {
@@ -6841,13 +7001,15 @@ function checkoutQuickPos() {
     const q = Number(i.qty) || 1;
     return q > 1 ? `${i.name} ×${q}` : i.name;
   }).join('، ');
+  const posNow = getTrueNow();
   const saleRecord = {
     id: Date.now(),
-    date: formatDateTime12(getTrueNow()),
-    isoDate: getLocalIsoDate(getTrueNow()),
+    date: formatDateTime12(posNow),
+    isoDate: getLocalIsoDate(posNow),
     type: 'مبيعات كافيه',
     title: summary,
-    amount: total
+    amount: total,
+    ...getCurrentStaffMeta(posNow)
   };
   posCart.forEach(item => {
     const q = Number(item.qty) || 1;
@@ -7462,6 +7624,11 @@ function buildSummaryObjectForIsoDate(targetIso, closedByLabel = null, onlyOpenI
   const withdrawnFromGeneralToday = dayGeneralWdList.reduce((s, w) => s + (Number(w.amount) || 0), 0);
   const netTotal = grossTotal - withdrawnFromToday;
 
+  const staffShiftSummary = summarizeDailyByStaffAndShift({
+    daily: dayTxs,
+    withdrawals: [...dayWdList, ...dayGeneralWdList]
+  });
+
   const dateObj = new Date(targetIso + 'T12:00:00');
   const closedTs = Math.floor(now);
   return {
@@ -7481,6 +7648,7 @@ function buildSummaryObjectForIsoDate(targetIso, closedByLabel = null, onlyOpenI
     withdrawnFromGeneralToday,
     withdrawalsCount: dayWdList.length,
     withdrawalsItems: dayWdList.map(w => ({ category: w.category, title: w.title, amount: w.amount })),
+    staffShiftSummary,
     grandTotal: netTotal
   };
 }
@@ -7523,6 +7691,29 @@ function populateReportModal(summaryObj, isArchivedView = false) {
   } else {
     detailBox.classList.add('hidden');
     detailList.innerHTML = '';
+  }
+
+  const ssBox = document.getElementById('repStaffShiftBox');
+  const ssShiftsEl = document.getElementById('repShiftBadges');
+  const ssStaffEl = document.getElementById('repStaffList');
+  const ssData = summaryObj.staffShiftSummary || summarizeDailyByStaffAndShift({
+    daily: (appState.daily || []).filter(d => d.isoDate === summaryObj.isoDate),
+    withdrawals: (appState.withdrawals || []).filter(w => w.isoDate === summaryObj.isoDate)
+  });
+  if (ssBox && ssShiftsEl && ssStaffEl && (ssData.byStaff.length > 0 || ssData.byShift.length > 0)) {
+    ssBox.classList.remove('hidden');
+    ssShiftsEl.innerHTML = ssData.byShift.map(sh => {
+      const icon = sh.shiftPeriod === 'صباحي' ? '☀️' : (sh.shiftPeriod === 'مسائي' ? '🌙' : '📌');
+      return `<span class="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-white border border-slate-200 text-slate-700">${icon} ${escapeHtml(sh.shiftPeriod)}: <b class="text-sky-700">${formatMoney(sh.net)}</b></span>`;
+    }).join('');
+    ssStaffEl.innerHTML = ssData.byStaff.map(st => `
+      <div class="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80">
+        <span class="font-extrabold text-slate-700">👤 ${escapeHtml(st.staffName)} <span class="text-[10px] font-bold text-slate-400">(${st.txCount} حركة)</span></span>
+        <span class="font-black text-emerald-700 shrink-0">${formatMoney(st.net)}${st.withdrawalsToday > 0 ? ` <span class="text-[10px] text-rose-500 font-bold">(سحب ${formatMoney(st.withdrawalsToday)})</span>` : ''}</span>
+      </div>
+    `).join('');
+  } else if (ssBox) {
+    ssBox.classList.add('hidden');
   }
 
   const genNote = document.getElementById('repGeneralWdNote');
@@ -8258,12 +8449,12 @@ function renderLiveSessions() {
 
   const staleBox = document.getElementById('staleActiveSessionsAlert');
   if (staleBox) {
-    const staleList = findStaleActiveSessions(activeSessions, now, 14);
+    const staleList = findStaleActiveSessions(activeSessions, now, 10);
     if (staleList.length > 0) {
       const names = staleList.slice(0, 3).map(s => escapeHtml(s.customerName || s.customerCode)).join('، ') + (staleList.length > 3 ? ` (+${staleList.length - 3})` : '');
       staleBox.classList.remove('hidden');
       staleBox.innerHTML = `
-        <span>⏰ تنبيه: توجد <b>${staleList.length}</b> جلسة مفتوحة منذ أكثر من 14 ساعة (${names}) — ربما نُسي تسجيل خروجها.</span>
+        <span>⏰ تنبيه: توجد <b>${staleList.length}</b> جلسة مفتوحة منذ أكثر من 10 ساعات (${names}) — ربما نُسي تسجيل خروجها.</span>
         <button type="button" onclick="const s=document.getElementById('liveSessionSortSelect'); if(s){s.value='oldest'; renderLiveSessions();}" class="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1 rounded-xl text-[11px] font-black transition">ترتيب بالأقدم</button>
       `;
     } else {
@@ -8397,7 +8588,7 @@ function renderLiveSessions() {
     const subAlert = bill.isSub ? getSubAlertStatus(bill.sub, now) : null;
     const subBadgeHtml = bill.isSub ? `
       <div id="subinfo-${s.id}" class="${subAlert ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-indigo-50 border-indigo-200 text-indigo-800'} border rounded-xl px-3 py-1.5 text-[11px] font-extrabold flex flex-wrap items-center justify-between gap-1">
-        <span>${subAlert ? '⚠️ ' : '🎫 '}${escapeHtml(bill.sub.packageName)}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span>
+        <span>${subAlert ? '⚠️ ' : '🎫 '}${escapeHtml(bill.sub.packageName)}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)${subAlert ? ' <span class="bg-amber-200/90 text-amber-950 px-1.5 py-0.5 rounded-md text-[10px] font-black">قاربت على الانتهاء</span>' : ''}</span>
         <span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>
       </div>
     ` : '';
@@ -8487,7 +8678,8 @@ function addShopWithdrawal() {
     category,
     title,
     amount,
-    by: currentLoggedUser ? currentLoggedUser.label : 'المدير'
+    by: currentLoggedUser ? currentLoggedUser.label : 'المدير',
+    ...getCurrentStaffMeta(now)
   });
 
   document.getElementById('wdAmountInput').value = '';
@@ -8591,6 +8783,44 @@ function renderCashboxTab() {
   setTxt('cbWithdrawnBreakdown', `من اليومية: ${formatMoney(wdAllFromToday)} | من الصندوق العام: ${formatMoney(wdAllFromGeneral)}`);
   setTxt('badgeCashboxCount', allWd.length);
 
+  // Staff & Shift Breakdown (Today Open Drawer)
+  const openDailyToday = allDaily.filter(d => isOpenTodayItem(d, todayIso));
+  const openWdToday = allWd.filter(w => isOpenTodayItem(w, todayIso));
+  const ssSummary = summarizeDailyByStaffAndShift({ daily: openDailyToday, withdrawals: openWdToday });
+  const shiftPillsEl = document.getElementById('cashboxShiftPills');
+  const staffGridEl = document.getElementById('cashboxStaffBreakdownGrid');
+  if (shiftPillsEl) {
+    if (ssSummary.byShift.length > 0) {
+      shiftPillsEl.innerHTML = ssSummary.byShift.map(sh => {
+        const isMorn = sh.shiftPeriod === 'صباحي';
+        const isEve = sh.shiftPeriod === 'مسائي';
+        const cls = isMorn
+          ? 'bg-amber-50 border-amber-200 text-amber-900'
+          : (isEve ? 'bg-indigo-50 border-indigo-200 text-indigo-900' : 'bg-slate-100 border-slate-200 text-slate-700');
+        const icon = isMorn ? '☀️' : (isEve ? '🌙' : '📌');
+        return `<div class="px-3 py-1.5 rounded-xl border text-xs font-extrabold ${cls}">${icon} وردية ${escapeHtml(sh.shiftPeriod)}: <span class="font-black">${formatMoney(sh.net)}</span> <span class="text-[10px] opacity-75">(${sh.txCount} حركة)</span></div>`;
+      }).join('');
+    } else {
+      shiftPillsEl.innerHTML = '<span class="text-xs font-bold text-slate-400">لا توجد حركات مفتوحة اليوم بعد</span>';
+    }
+  }
+  if (staffGridEl) {
+    if (ssSummary.byStaff.length > 0) {
+      staffGridEl.innerHTML = ssSummary.byStaff.map(st => `
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-black text-slate-800 text-xs truncate">👤 ${escapeHtml(st.staffName)}</span>
+            <span class="text-[10px] font-bold bg-white border border-slate-200 px-2 py-0.5 rounded-lg text-slate-600">${st.txCount} حركة</span>
+          </div>
+          <p class="text-base font-black text-emerald-700">${formatMoney(st.net)}</p>
+          <p class="text-[10px] font-bold text-slate-500">دخل: ${formatMoney(st.revenue)}${st.withdrawalsToday > 0 ? ` | مسحوب: ${formatMoney(st.withdrawalsToday)}` : ''}</p>
+        </div>
+      `).join('');
+    } else {
+      staffGridEl.innerHTML = '<div class="col-span-full text-center py-3 text-xs font-bold text-slate-400">ستظهر إحصائيات كل كاشير ووردية تلقائياً عند تسجيل أي عملية</div>';
+    }
+  }
+
   // Filter table
   const periodF = document.getElementById('wdPeriodFilter')?.value || 'month';
   const sourceF = document.getElementById('wdSourceFilter')?.value || 'all';
@@ -8670,7 +8900,9 @@ setInterval(() => {
     if (bill.isSub) {
       const subEl = document.getElementById(`subinfo-${s.id}`);
       if (subEl) {
-        subEl.innerHTML = `<span>🎫 ${escapeHtml(bill.sub.packageName)}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span><span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>`;
+        const subAlert = getSubAlertStatus(bill.sub, now);
+        subEl.className = `${subAlert ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-indigo-50 border-indigo-200 text-indigo-800'} border rounded-xl px-3 py-1.5 text-[11px] font-extrabold flex flex-wrap items-center justify-between gap-1`;
+        subEl.innerHTML = `<span>${subAlert ? '⚠️ ' : '🎫 '}${escapeHtml(bill.sub.packageName)}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)${subAlert ? ' <span class="bg-amber-200/90 text-amber-950 px-1.5 py-0.5 rounded-md text-[10px] font-black">قاربت على الانتهاء</span>' : ''}</span><span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>`;
       }
     }
   });

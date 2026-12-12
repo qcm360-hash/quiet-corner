@@ -165,18 +165,18 @@
   }
   #qcSplashScreen {
     background: radial-gradient(circle at 50% 35%, #0284c7 0%, #0c4a6e 38%, #0b1324 85%);
-    transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.55s;
+    background-color: #0b1324;
+    transition: opacity 0.2s ease-out;
   }
   #qcSplashScreen.qc-splash-hide {
     opacity: 0;
-    transform: scale(1.05);
     visibility: hidden;
     pointer-events: none;
   }
   .qc-ring-cw { animation: qcSpinCW 8s linear infinite; }
   .qc-ring-ccw { animation: qcSpinCCW 12s linear infinite; }
-  .qc-splash-pop { animation: qcSplashPop 0.7s cubic-bezier(0.22, 1, 0.36, 1) both; }
-  .qc-splash-bar-fill { animation: qcSplashBar 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  .qc-splash-pop { animation: qcSplashPop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .qc-splash-bar-fill { animation: qcSplashBar 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
   }
@@ -215,6 +215,14 @@
       <div class="qc-splash-bar-fill h-full bg-gradient-to-l from-amber-400 via-sky-300 to-blue-500 rounded-full"></div>
     </div>
   </div>
+  <script>
+    try {
+      if (localStorage.getItem('qc_saved_customer_code') || new URLSearchParams(location.search).get('autostart') === '1') {
+        var _qcSp = document.getElementById('qcSplashScreen');
+        if (_qcSp) _qcSp.style.display = 'none';
+      }
+    } catch (_) {}
+  </script>
 
   <!-- Ambient Youthful Glow Orbs in Header -->
   <div class="fixed top-0 inset-x-0 h-[185px] overflow-hidden pointer-events-none -z-0">
@@ -283,6 +291,21 @@
             </div>
           </div>
           <span id="postersBarCountBadge" class="bg-amber-500 text-[#0b1324] font-black text-[11px] px-3 py-1.5 rounded-xl shrink-0">عرض العروض</span>
+        </button>
+      </div>
+
+      <!-- Read-Only Cafe Menu Quick Bar -->
+      <div id="menuQuickBar" class="hidden">
+        <button onclick="openCafeMenuModal()"
+          class="glass-card w-full bg-white hover:bg-slate-50 text-slate-800 rounded-2xl px-3.5 py-2.5 shadow-sm border border-slate-200 flex items-center justify-between transition active:scale-[0.98]">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-600 shrink-0"><i data-lucide="coffee" class="w-4 h-4"></i></span>
+            <div class="text-right truncate">
+              <span class="block text-xs font-black">قائمة المشروبات والأسعار</span>
+              <span id="menuBarSubLabel" class="block text-[11px] text-slate-500 font-bold truncate">استعرض أسعار الكافيه والمشروبات والخدمات</span>
+            </div>
+          </div>
+          <span id="menuBarCountBadge" class="bg-[#0b1324] text-amber-400 font-black text-[11px] px-3 py-1.5 rounded-xl shrink-0">عرض القائمة ☕</span>
         </button>
       </div>
     </div>
@@ -637,6 +660,25 @@
     </div>
   </div>
 
+  <!-- ==================== READ-ONLY CAFE MENU MODAL ==================== -->
+  <div id="cafeMenuModal" class="fixed inset-0 bg-slate-900/85 backdrop-blur-sm hidden items-center justify-center p-3 sm:p-4 z-50" onclick="if(event.target===this) closeCafeMenuModal()">
+    <div class="glass-card bg-white rounded-3xl max-w-md w-full p-4 sm:p-5 space-y-3 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
+      <div class="flex justify-between items-center border-b border-slate-200/70 pb-2.5 shrink-0">
+        <h3 class="text-base font-black text-slate-800 flex items-center gap-2"><i data-lucide="coffee" class="w-4 h-4 text-amber-500"></i> قائمة المشروبات والأسعار</h3>
+        <button onclick="closeCafeMenuModal()" class="text-slate-400 hover:text-slate-700 font-bold text-2xl leading-none">&times;</button>
+      </div>
+      <div class="space-y-2 shrink-0">
+        <input id="cafeMenuSearchInput" type="search" oninput="renderCafeMenuList()" placeholder="🔍 ابحث عن مشروب أو سناك أو خدمة..."
+          class="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-sky-500">
+        <div id="cafeMenuCatTabs" class="flex items-center gap-1.5 overflow-x-auto pb-1"></div>
+      </div>
+      <div id="cafeMenuBody" class="space-y-3 overflow-y-auto flex-1 pr-0.5"></div>
+      <button onclick="closeCafeMenuModal()" class="w-full bg-[#0b1324] hover:bg-[#162238] text-white font-bold py-2.5 rounded-xl text-xs transition shrink-0">
+        إغلاق
+      </button>
+    </div>
+  </div>
+
   <!-- ==================== FLOATING PWA INSTALL PROMPT ==================== -->
   <div id="pwaInstallToast" class="fixed bottom-4 inset-x-4 max-w-md mx-auto z-[90] hidden">
     <div class="qc-fade-up bg-[#0b192c]/95 backdrop-blur-md text-white rounded-3xl p-4 shadow-2xl border border-sky-400/45 flex items-center justify-between gap-3">
@@ -842,9 +884,16 @@ async function dbGet(path) {
   }
 }
 
+function toArrayPubSafe(val) {
+  if (Array.isArray(val)) return val.filter(x => x != null);
+  if (val && typeof val === 'object') return Object.values(val).filter(x => x != null);
+  return [];
+}
+
 function buildCloudData(member) {
   cloudData = {
     ...(pubData || {}),
+    products: toArrayPubSafe(pubData && pubData.products),
     customers: member && member.c ? [member.c] : [],
     subscriptions: member && member.sub ? [member.sub] : [],
     sessions: member && member.session ? [member.session] : []
@@ -1207,6 +1256,107 @@ function closePostersGalleryModal() {
   if (modal) { modal.classList.add('hidden'); modal.classList.remove('flex'); }
 }
 
+const MENU_CATEGORIES = [
+  { id: 'hot', label: 'مشروبات ساخنة', shortLabel: 'ساخن', icon: '☕' },
+  { id: 'cold', label: 'مشروبات باردة', shortLabel: 'بارد', icon: '🥤' },
+  { id: 'snacks', label: 'سناك وحلويات', shortLabel: 'سناك', icon: '🥐' },
+  { id: 'printing', label: 'طباعة وتصوير', shortLabel: 'طباعة', icon: '🖨️' },
+  { id: 'services', label: 'خدمات إضافية', shortLabel: 'خدمات', icon: '⚡' }
+];
+let menuActiveCategory = 'all';
+
+function inferMenuCategory(p) {
+  if (p && p.category && MENU_CATEGORIES.some(c => c.id === p.category)) return p.category;
+  const iconMap = { '☕': 'hot', '🥤': 'cold', '🥐': 'snacks', '🖨️': 'printing', '⚡': 'services' };
+  if (p && p.icon && iconMap[p.icon]) return iconMap[p.icon];
+  return 'hot';
+}
+
+function setCafeMenuCategory(catId) {
+  menuActiveCategory = catId || 'all';
+  renderCafeMenuList();
+}
+
+function openCafeMenuModal() {
+  const modal = document.getElementById('cafeMenuModal');
+  if (!modal) return;
+  menuActiveCategory = 'all';
+  const searchEl = document.getElementById('cafeMenuSearchInput');
+  if (searchEl) searchEl.value = '';
+  renderCafeMenuList();
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function closeCafeMenuModal() {
+  const modal = document.getElementById('cafeMenuModal');
+  if (modal) { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+}
+
+function renderCafeMenuList() {
+  const allProds = toArrayPubSafe(cloudData && cloudData.products).filter(p => p && p.name);
+  const tabsEl = document.getElementById('cafeMenuCatTabs');
+  const bodyEl = document.getElementById('cafeMenuBody');
+  if (!tabsEl || !bodyEl) return;
+
+  const counts = {};
+  allProds.forEach(p => {
+    const cid = inferMenuCategory(p);
+    counts[cid] = (counts[cid] || 0) + 1;
+  });
+
+  let tabsHtml = `<button type="button" onclick="setCafeMenuCategory('all')" class="px-3 py-1.5 rounded-xl text-[11px] font-black border transition shrink-0 ${menuActiveCategory === 'all' ? 'bg-slate-800 text-white border-slate-800' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">الكل (${allProds.length})</button>`;
+  MENU_CATEGORIES.forEach(cat => {
+    const cnt = counts[cat.id] || 0;
+    if (cnt === 0 && menuActiveCategory !== cat.id) return;
+    const isAct = menuActiveCategory === cat.id;
+    tabsHtml += `<button type="button" onclick="setCafeMenuCategory('${cat.id}')" class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition shrink-0 ${isAct ? 'bg-sky-600 text-white border-sky-600' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-sky-50'}">${cat.icon} ${cat.shortLabel} (${cnt})</button>`;
+  });
+  tabsEl.innerHTML = tabsHtml;
+
+  const q = (document.getElementById('cafeMenuSearchInput')?.value || '').trim().toLowerCase();
+  const filtered = allProds.filter(p => {
+    const matchQ = !q || String(p.name || '').toLowerCase().includes(q) || String(p.price || '').includes(q);
+    const matchCat = menuActiveCategory === 'all' || inferMenuCategory(p) === menuActiveCategory;
+    return matchQ && matchCat;
+  });
+
+  if (filtered.length === 0) {
+    bodyEl.innerHTML = '<p class="text-center text-xs font-bold text-slate-400 py-8">🔍 لا توجد أصناف مطابقة للبحث</p>';
+    return;
+  }
+
+  const renderItem = (p) => {
+    const available = p.inStock !== false;
+    return `
+      <div class="flex items-center justify-between gap-2 p-2.5 rounded-2xl border ${available ? 'bg-slate-50 border-slate-200' : 'bg-slate-50/50 border-slate-200 opacity-65'}">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-lg shrink-0 shadow-xs">${escapeHtml(p.icon || '☕')}</span>
+          <div class="min-w-0">
+            <p class="font-extrabold text-slate-800 text-xs truncate">${escapeHtml(p.name)}</p>
+            ${!available ? '<span class="inline-block text-[10px] font-bold text-rose-600">غير متوفر حالياً</span>' : ''}
+          </div>
+        </div>
+        <span class="font-black text-sky-600 text-xs bg-white border border-slate-200 px-2.5 py-1 rounded-xl shrink-0">${Number(p.price || 0).toLocaleString()} ل.س</span>
+      </div>`;
+  };
+
+  if (menuActiveCategory === 'all') {
+    bodyEl.innerHTML = MENU_CATEGORIES.map(cat => {
+      const items = filtered.filter(p => inferMenuCategory(p) === cat.id);
+      if (items.length === 0) return '';
+      return `
+        <div class="space-y-1.5">
+          <p class="text-[11px] font-black text-slate-500 px-1">${cat.icon} ${cat.label} (${items.length})</p>
+          <div class="space-y-1.5">${items.map(renderItem).join('')}</div>
+        </div>`;
+    }).join('');
+  } else {
+    bodyEl.innerHTML = `<div class="space-y-1.5">${filtered.map(renderItem).join('')}</div>`;
+  }
+}
+
 function renderPublicWidgets() {
   if (!cloudData) return;
 
@@ -1250,6 +1400,20 @@ function renderPublicWidgets() {
       postersBar.classList.add('hidden');
     }
   }
+
+  // 1C. Read-Only Cafe Menu Quick Button
+  const menuProducts = toArrayPubSafe(cloudData.products).filter(p => p && p.name);
+  const menuBar = document.getElementById('menuQuickBar');
+  if (menuBar) {
+    if (menuProducts.length > 0) {
+      menuBar.classList.remove('hidden');
+      const menuBadge = document.getElementById('menuBarCountBadge');
+      if (menuBadge) menuBadge.textContent = `${menuProducts.length} صنف ☕`;
+    } else {
+      menuBar.classList.add('hidden');
+    }
+  }
+  if (typeof lucide !== 'undefined') lucide.createIcons();
 
   // 2. Social Links with Real Official-Style SVG Brand Icons
   const links = cloudData.socialLinks || [];
@@ -2070,12 +2234,12 @@ function togglePomodoro() {
 <script>
 function dismissQcSplash() {
   var sp = document.getElementById('qcSplashScreen');
-  if (!sp || sp.classList.contains('qc-splash-hide')) return;
+  if (!sp || sp.style.display === 'none' || sp.classList.contains('qc-splash-hide')) return;
   sp.classList.add('qc-splash-hide');
-  setTimeout(function() { if (sp && sp.parentNode) sp.style.display = 'none'; }, 600);
+  setTimeout(function() { if (sp && sp.parentNode) sp.style.display = 'none'; }, 220);
 }
-window.addEventListener('load', function() { setTimeout(dismissQcSplash, 1350); });
-setTimeout(dismissQcSplash, 2600);
+window.addEventListener('DOMContentLoaded', function() { setTimeout(dismissQcSplash, 450); });
+setTimeout(dismissQcSplash, 1100);
 
 // ==================== PWA INSTALL (ANDROID & IPHONE) ====================
 let deferredPwaPrompt = null;
