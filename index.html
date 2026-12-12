@@ -566,9 +566,14 @@
             <h2 class="text-2xl font-black text-slate-800">اشتراكات الباقات</h2>
             <p class="text-sm text-slate-500">تفعيل باقات الساعات والأيام للزبائن ومتابعة الرصيد المتبقي والمزايا المجانية</p>
           </div>
-          <button onclick="openNewSubModal()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold px-5 py-2.5 rounded-xl text-sm shadow transition">
-            🎫 تفعيل اشتراك جديد
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="checkAndRecoverMissingSubscriptions()" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-extrabold px-4 py-2.5 rounded-xl text-xs sm:text-sm transition">
+              🔍 فحص واستعادة الاشتراكات المفقودة
+            </button>
+            <button onclick="openNewSubModal()" class="bg-sky-500 hover:bg-sky-600 text-white font-bold px-5 py-2.5 rounded-xl text-sm shadow transition">
+              🎫 تفعيل اشتراك جديد
+            </button>
+          </div>
         </div>
 
         <div id="subscriptionsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
@@ -2022,7 +2027,12 @@ let appState = {
   deletedOfferIds: [],
   deletedVipTierIds: [],
   deletedSessionIds: [],
+  deletedSubIds: [],
+  deletedDailyIds: [],
+  deletedClosedDayIds: [],
+  hallSessionEndedAt: 0,
   sessionsArchivedBeforeTs: 0,
+  rev: 0,
   listsInitialized: false,
   settings: {
     hourlyRate: 5000,
@@ -2776,13 +2786,13 @@ async function mirrorPublic(force) {
           if (mKeys && typeof mKeys === 'object') {
             Object.keys(mKeys).forEach(k => { if (!(k in newM)) upd['members/' + k] = null; });
           }
-        }
-        const pu = await fbUrl('phones');
-        const pr = await fetch(pu + (pu.includes('?') ? '&' : '?') + 'shallow=true');
-        if (pr.ok) {
-          const pKeys = await pr.json();
-          if (pKeys && typeof pKeys === 'object') {
-            Object.keys(pKeys).forEach(k => { if (!(k in newP)) upd['phones/' + k] = null; });
+          const pu = await fbUrl('phones');
+          const pr = await fetch(pu + (pu.includes('?') ? '&' : '?') + 'shallow=true');
+          if (pr.ok) {
+            const pKeys = await pr.json();
+            if (pKeys && typeof pKeys === 'object') {
+              Object.keys(pKeys).forEach(k => { if (!(k in newP)) upd['phones/' + k] = null; });
+            }
           }
         }
       } catch (shErr) {}
@@ -2806,36 +2816,40 @@ async function mirrorPublic(force) {
       showFbAuth(true);
       return { ok: false, error: 'HTTP 401', written: 0, failed: keys.length };
     } else {
-      // Fallback: if root PATCH is rejected by Firebase rules (403/400), write each child path individually!
-      console.warn('mirrorPublic root PATCH failed (' + r.status + '), falling back to per-path writes...');
+      // Fallback: if root PATCH is rejected by Firebase rules (401/403/400), write child paths in parallel batches!
+      console.warn('mirrorPublic root PATCH skipped (' + r.status + '), writing per-path in parallel batches...');
       let written = 0, failed = 0, lastErr = 'HTTP ' + r.status;
-      for (const path of keys) {
-        try {
-          const val = upd[path];
-          const method = val === null ? 'DELETE' : 'PUT';
-          const opts = val === null ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) };
-          const sr = await fetch(await fbUrl(path), opts);
-          if (sr.ok) {
-            written++;
-            if (path === 'pub') mirrorCache.pub = pubJson;
-            else if (path === 'counter') mirrorCache.counter = nextCounter;
-            else if (path.startsWith('members/')) {
-              const ck = path.slice(8);
-              if (val === null) delete mirrorCache.m[ck];
-              else mirrorCache.m[ck] = newM[ck];
-            } else if (path.startsWith('phones/')) {
-              const pk = path.slice(7);
-              if (val === null) delete mirrorCache.p[pk];
-              else mirrorCache.p[pk] = newP[pk];
+      const BATCH_SIZE = 12;
+      for (let i = 0; i < keys.length; i += BATCH_SIZE) {
+        const chunk = keys.slice(i, i + BATCH_SIZE);
+        await Promise.all(chunk.map(async (path) => {
+          try {
+            const val = upd[path];
+            const method = val === null ? 'DELETE' : 'PUT';
+            const opts = val === null ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) };
+            const sr = await fetch(await fbUrl(path), opts);
+            if (sr.ok) {
+              written++;
+              if (path === 'pub') mirrorCache.pub = pubJson;
+              else if (path === 'counter') mirrorCache.counter = nextCounter;
+              else if (path.startsWith('members/')) {
+                const ck = path.slice(8);
+                if (val === null) delete mirrorCache.m[ck];
+                else mirrorCache.m[ck] = newM[ck];
+              } else if (path.startsWith('phones/')) {
+                const pk = path.slice(7);
+                if (val === null) delete mirrorCache.p[pk];
+                else mirrorCache.p[pk] = newP[pk];
+              }
+            } else {
+              failed++;
+              lastErr = `${path}: HTTP ${sr.status}`;
             }
-          } else {
+          } catch (se) {
             failed++;
-            lastErr = `${path}: HTTP ${sr.status}`;
+            lastErr = String(se.message || se);
           }
-        } catch (se) {
-          failed++;
-          lastErr = String(se.message || se);
-        }
+        }));
       }
       return { ok: failed === 0, written, failed, error: failed > 0 ? lastErr : null };
     }
@@ -2943,7 +2957,8 @@ async function importInbox() {
         code: finalCode,
         accumulatedHours: 0,
         totalLifetimeHours: 0,
-        freeHours: 0
+        freeHours: 0,
+        updatedAt: getTrueNow()
       };
       // Remove from deletedCustomerIds if they re-registered
       if (Array.isArray(appState.deletedCustomerIds)) {
@@ -3079,17 +3094,43 @@ setTimeout(syncUndoBaseline, 1500);
 let pushInFlight = false;
 let pushPending = false;
 let hasUnsyncedLocalChanges = false;
+try { hasUnsyncedLocalChanges = localStorage.getItem('qc_admin_dirty') === '1'; } catch (e) {}
 let lastCloudRev = 0;
+
+function markLocalDirty() {
+  hasUnsyncedLocalChanges = true;
+  try { localStorage.setItem('qc_admin_dirty', '1'); } catch (e) {}
+}
+
+function clearLocalDirty() {
+  hasUnsyncedLocalChanges = false;
+  try { localStorage.removeItem('qc_admin_dirty'); } catch (e) {}
+}
+
+function toArraySafe(val) {
+  if (Array.isArray(val)) return val.filter(x => x != null);
+  if (val && typeof val === 'object') return Object.values(val).filter(x => x != null);
+  return [];
+}
+
+function nextMonotonicRev(nowTs, remoteRev, lastLocalRev) {
+  return Math.max(
+    Math.floor(Number(nowTs) || 0),
+    (Number(remoteRev) || 0) + 1,
+    (Number(lastLocalRev) || 0) + 1
+  );
+}
 
 function mergeByIdKeepBoth(localArr, cloudArr, deletedIdsSet) {
   const map = new Map();
-  (Array.isArray(cloudArr) ? cloudArr : []).forEach(item => {
+  toArraySafe(cloudArr).forEach(item => {
     if (!item || item.id == null) return;
     if (deletedIdsSet && deletedIdsSet.has(String(item.id))) return;
     map.set(String(item.id), item);
   });
-  (Array.isArray(localArr) ? localArr : []).forEach(item => {
+  toArraySafe(localArr).forEach(item => {
     if (!item || item.id == null) return;
+    if (deletedIdsSet && deletedIdsSet.has(String(item.id))) return;
     map.set(String(item.id), item);
   });
   return Array.from(map.values());
@@ -3136,6 +3177,52 @@ function getSessionFreshnessTs(s) {
   );
 }
 
+function mergeByUpdatedAtKeepBoth(localArr, cloudArr, deletedIdsSet) {
+  const map = new Map();
+  const apply = (item, preferOnTie) => {
+    if (!item || item.id == null) return;
+    const key = String(item.id);
+    if (deletedIdsSet && deletedIdsSet.has(key)) return;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, item);
+      return;
+    }
+    const existingTs = Number(existing.updatedAt) || 0;
+    const incomingTs = Number(item.updatedAt) || 0;
+    if (incomingTs > existingTs || (incomingTs === existingTs && preferOnTie)) {
+      map.set(key, item);
+    }
+  };
+  toArraySafe(cloudArr).forEach(item => apply(item, false));
+  toArraySafe(localArr).forEach(item => apply(item, true));
+  return Array.from(map.values());
+}
+
+function mergeHallSessionTwoWay(localHall, cloudHall, localEndedAt = 0, cloudEndedAt = 0) {
+  const endedAt = Math.max(Number(localEndedAt) || 0, Number(cloudEndedAt) || 0);
+  const normalizeHall = (h) => h ? ({
+    ...h,
+    orders: Array.isArray(h.orders) ? h.orders : (h.orders ? Object.values(h.orders) : [])
+  }) : null;
+  const freshness = (h) => h ? Math.max(Number(h.updatedAt) || 0, Number(h.startTime) || 0) : 0;
+  const nLocal = normalizeHall(localHall);
+  const nCloud = normalizeHall(cloudHall);
+  const validLocal = nLocal && freshness(nLocal) > endedAt ? nLocal : null;
+  const validCloud = nCloud && freshness(nCloud) > endedAt ? nCloud : null;
+  if (!validLocal && !validCloud) return { hallSession: null, endedAt };
+  if (!validLocal) return { hallSession: validCloud, endedAt };
+  if (!validCloud) return { hallSession: validLocal, endedAt };
+  const lTs = freshness(validLocal);
+  const cTs = freshness(validCloud);
+  if (cTs > lTs) return { hallSession: validCloud, endedAt };
+  if (lTs > cTs) return { hallSession: validLocal, endedAt };
+  return {
+    hallSession: (validCloud.orders.length > validLocal.orders.length) ? validCloud : validLocal,
+    endedAt
+  };
+}
+
 function mergeSessionsTwoWay(localSessions, cloudSessions, deletedSessionIdsSet, archivedBeforeTs = 0) {
   const shouldExclude = (s) => {
     if (!s || s.id == null) return true;
@@ -3173,7 +3260,41 @@ function mergeSessionsTwoWay(localSessions, cloudSessions, deletedSessionIdsSet,
   };
   (Array.isArray(cloudSessions) ? cloudSessions : []).forEach(s => applyItem(s, false));
   (Array.isArray(localSessions) ? localSessions : []).forEach(s => applyItem(s, true));
-  return Array.from(map.values()).sort((a, b) => (Number(b.startTime) || 0) - (Number(a.startTime) || 0));
+
+  // Deduplicate accidental simultaneous active sessions for the same registered customerId
+  const activeByCust = new Map();
+  const result = [];
+  for (const s of map.values()) {
+    if (s.checkedOut || s.customerId == null || s.customerId === '') {
+      result.push(s);
+      continue;
+    }
+    const cid = String(s.customerId);
+    const prev = activeByCust.get(cid);
+    if (!prev) {
+      activeByCust.set(cid, s);
+      continue;
+    }
+    const earlier = (Number(s.startTime) || 0) < (Number(prev.startTime) || 0) ? s : prev;
+    const later = earlier === s ? prev : s;
+    const orderMap = new Map();
+    [...(earlier.orders || []), ...(later.orders || [])].forEach(o => {
+      if (!o) return;
+      const ok = o.id != null ? `id:${o.id}` : `sig:${o.name}|${o.price}|${o.time || ''}`;
+      if (!orderMap.has(ok)) orderMap.set(ok, o);
+    });
+    const fresher = getSessionFreshnessTs(later) >= getSessionFreshnessTs(earlier) ? later : earlier;
+    activeByCust.set(cid, {
+      ...earlier,
+      isPaused: fresher.isPaused,
+      pausedAt: fresher.pausedAt,
+      totalPausedMs: Math.max(Number(earlier.totalPausedMs) || 0, Number(later.totalPausedMs) || 0),
+      updatedAt: Math.max(getSessionFreshnessTs(earlier), getSessionFreshnessTs(later)),
+      orders: Array.from(orderMap.values())
+    });
+  }
+  for (const s of activeByCust.values()) result.push(s);
+  return result.sort((a, b) => (Number(b.startTime) || 0) - (Number(a.startTime) || 0));
 }
 
 function partitionSessionsForArchive(sessions, mode, nowTs) {
@@ -3202,44 +3323,55 @@ function findStaleActiveSessions(sessions, nowTs, maxHours = 14) {
 
 function mergeCloudIntoLocal(cloudData) {
   if (!cloudData || typeof cloudData !== 'object') return;
-  const mergedDeleted = Array.from(new Set([...(appState.deletedCustomerIds || []), ...(cloudData.deletedCustomerIds || [])].map(String))).slice(-100);
+  const mergedDeleted = Array.from(new Set([...toArraySafe(appState.deletedCustomerIds), ...toArraySafe(cloudData.deletedCustomerIds)].map(String))).slice(-100);
   appState.deletedCustomerIds = mergedDeleted;
   const deletedCustSet = new Set(mergedDeleted);
-  appState.deletedOfferIds = Array.from(new Set([...(appState.deletedOfferIds || []), ...(cloudData.deletedOfferIds || [])].map(String))).slice(-60);
-  appState.deletedVipTierIds = Array.from(new Set([...(appState.deletedVipTierIds || []), ...(cloudData.deletedVipTierIds || [])].map(String))).slice(-60);
-  appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []), ...(cloudData.deletedSessionIds || [])].map(String))).slice(-250);
+  appState.deletedOfferIds = Array.from(new Set([...toArraySafe(appState.deletedOfferIds), ...toArraySafe(cloudData.deletedOfferIds)].map(String))).slice(-60);
+  appState.deletedVipTierIds = Array.from(new Set([...toArraySafe(appState.deletedVipTierIds), ...toArraySafe(cloudData.deletedVipTierIds)].map(String))).slice(-60);
+  appState.deletedSessionIds = Array.from(new Set([...toArraySafe(appState.deletedSessionIds), ...toArraySafe(cloudData.deletedSessionIds)].map(String))).slice(-250);
+  appState.deletedSubIds = Array.from(new Set([...toArraySafe(appState.deletedSubIds), ...toArraySafe(cloudData.deletedSubIds)].map(String))).slice(-100);
+  appState.deletedDailyIds = Array.from(new Set([...toArraySafe(appState.deletedDailyIds), ...toArraySafe(cloudData.deletedDailyIds)].map(String))).slice(-250);
+  appState.deletedClosedDayIds = Array.from(new Set([...toArraySafe(appState.deletedClosedDayIds), ...toArraySafe(cloudData.deletedClosedDayIds)].map(String))).slice(-100);
   appState.sessionsArchivedBeforeTs = Math.max(Number(appState.sessionsArchivedBeforeTs) || 0, Number(cloudData.sessionsArchivedBeforeTs) || 0);
   const deletedOfferSet = new Set(appState.deletedOfferIds);
   const deletedVipSet = new Set(appState.deletedVipTierIds);
   const deletedSessionSet = new Set(appState.deletedSessionIds);
+  const deletedSubSet = new Set(appState.deletedSubIds);
+  const deletedDailySet = new Set(appState.deletedDailyIds);
+  const deletedClosedSet = new Set(appState.deletedClosedDayIds);
   if (deletedOfferSet.size > 0 && Array.isArray(appState.loyaltyOffers)) {
     appState.loyaltyOffers = appState.loyaltyOffers.filter(o => !o || o.id == null || !deletedOfferSet.has(String(o.id)));
   }
   if (deletedVipSet.size > 0 && Array.isArray(appState.vipTiers)) {
     appState.vipTiers = appState.vipTiers.filter(t => !t || t.id == null || !deletedVipSet.has(String(t.id)));
   }
-  // Merge customers: keep newly registered customers while honoring explicit deletions
-  appState.customers = mergeByIdKeepBoth(appState.customers, cloudData.customers, deletedCustSet);
-  // Merge subscriptions & conflict-safe 2-laptop sessions
-  appState.subscriptions = mergeByIdKeepBoth(appState.subscriptions, cloudData.subscriptions);
+  // Merge customers & subscriptions by freshest updatedAt so stale Laptop B never overwrites Laptop A's hours/balances
+  appState.customers = mergeByUpdatedAtKeepBoth(appState.customers, cloudData.customers, deletedCustSet);
+  appState.subscriptions = mergeByUpdatedAtKeepBoth(appState.subscriptions, cloudData.subscriptions, deletedSubSet);
   const cloudSessions = (cloudData.sessions || []).map(s => ({
     ...s,
     orders: Array.isArray(s.orders) ? s.orders : (s.orders ? Object.values(s.orders) : [])
   }));
   appState.sessions = mergeSessionsTwoWay(appState.sessions, cloudSessions, deletedSessionSet, appState.sessionsArchivedBeforeTs);
-  appState.daily = mergeByIdKeepBoth(appState.daily, cloudData.daily);
+  const hallMerge = mergeHallSessionTwoWay(appState.hallSession, cloudData.hallSession, appState.hallSessionEndedAt, cloudData.hallSessionEndedAt);
+  appState.hallSession = hallMerge.hallSession;
+  appState.hallSessionEndedAt = hallMerge.endedAt;
+  appState.daily = mergeByIdKeepBoth(appState.daily, cloudData.daily, deletedDailySet);
   appState.withdrawals = mergeByIdKeepBoth(appState.withdrawals, cloudData.withdrawals);
-  appState.closedDays = mergeByIdKeepBoth(appState.closedDays, cloudData.closedDays);
+  appState.closedDays = mergeByIdKeepBoth(appState.closedDays, cloudData.closedDays, deletedClosedSet);
   appState.hallReservations = mergeByIdKeepBoth(appState.hallReservations, cloudData.hallReservations);
   appState.feedbacks = mergeByIdKeepBoth(appState.feedbacks, cloudData.feedbacks);
 }
 
 async function fetchCloudRev() {
   try {
-    const r = await fetch(await fbUrl('qc_meta/rev'));
-    if (!r.ok) return null;
-    const v = await r.json();
-    return Number(v) || 0;
+    // Primary: read tiny /qc_data/rev (~15 bytes) using the same Firebase rule as /qc_data (always permitted for admin)
+    const r = await fetch(await fbUrl('qc_data/rev'));
+    if (r.ok) {
+      const v = await r.json();
+      if (v != null) return Number(v) || 0;
+    }
+    return 0;
   } catch (e) { return null; }
 }
 
@@ -3255,7 +3387,7 @@ async function pushStateToCloud(skipUndoPush = false) {
   lastCommittedStateSnapshot = currentSnapshot;
 
   lastLocalMutationAt = Date.now();
-  hasUnsyncedLocalChanges = true;
+  markLocalDirty();
   saveAdminLocalBackup(appState);
 
   if (pushInFlight) {
@@ -3275,19 +3407,22 @@ async function pushStateToCloud(skipUndoPush = false) {
   try {
     do {
       pushPending = false;
-      // Conflict protection: if remote rev is newer OR lastCloudRev is 0 (initial sync hasn't run yet), merge cloud first!
+      // Clock-skew-safe conflict protection: merge cloud first whenever remote rev differs from lastCloudRev or lastCloudRev is unset!
       const remoteRev = await fetchCloudRev();
-      if (remoteRev && (!lastCloudRev || remoteRev > lastCloudRev)) {
+      if (!lastCloudRev || remoteRev === null || remoteRev === 0 || remoteRev !== lastCloudRev) {
         try {
           const cr = await fetch(await fbUrl('qc_data'));
           if (cr.ok) {
             const latestCloud = await cr.json();
             if (latestCloud) mergeCloudIntoLocal(latestCloud);
-            lastCloudRev = remoteRev;
+            if (remoteRev) lastCloudRev = remoteRev;
+            else if (latestCloud && latestCloud.rev) lastCloudRev = Number(latestCloud.rev) || 0;
           }
         } catch (e) {}
       }
 
+      const newRev = nextMonotonicRev(getTrueNow(), remoteRev, Math.max(Number(lastCloudRev) || 0, Number(appState.rev) || 0));
+      appState.rev = newRev;
       const payloadStr = JSON.stringify(appState);
       saveAdminLocalBackup(appState);
       let res = await fetch(await fbUrl('qc_data'), {
@@ -3308,17 +3443,11 @@ async function pushStateToCloud(skipUndoPush = false) {
       const serverDate = res.headers.get('Date');
       if (serverDate) serverTimeOffset = new Date(serverDate).getTime() - Date.now();
       if (res.ok) {
-        const newRev = Date.now();
         lastCloudRev = newRev;
-        await fetch(await fbUrl('qc_meta/rev'), {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newRev)
-        }).catch(() => {});
         lastCloudHash = payloadStr;
         lastLocalMutationAt = Date.now();
         if (!pushPending) {
-          hasUnsyncedLocalChanges = false;
+          clearLocalDirty();
           allOk = true;
         }
         updateCloudBadge('online', 'متصل ومزامن');
@@ -3353,16 +3482,17 @@ async function pullStateFromCloud(initial = false) {
   const preTok = await fbToken();
   if (!preTok) return;
 
-  // Lightweight revision check on non-initial polls to save ~95% of Firebase Downloads!
+  // Lightweight revision check on non-initial polls (clock-skew-safe equality check)
   if (!initial && lastCloudRev) {
     const remoteRev = await fetchCloudRev();
     if (remoteRev === null) return;
-    if (remoteRev > 0 && remoteRev <= lastCloudRev) {
+    if (remoteRev > 0 && remoteRev === lastCloudRev) {
       updateCloudBadge('online', 'متصل ومزامن');
       return;
     }
   }
 
+  let shouldPushMergedUp = false;
   isSyncing = true;
   try {
     let res = await fetch(await fbUrl('qc_data'));
@@ -3376,51 +3506,101 @@ async function pullStateFromCloud(initial = false) {
     if (serverDate) serverTimeOffset = new Date(serverDate).getTime() - Date.now();
     if (res.ok) {
       const cloudData = await res.json();
-      const remoteRev = await fetchCloudRev();
-      if (remoteRev) lastCloudRev = remoteRev;
+      const cloudRevFromData = cloudData && cloudData.rev ? Number(cloudData.rev) : 0;
+      if (cloudRevFromData) lastCloudRev = cloudRevFromData;
       updateCloudBadge('online', 'متصل ومزامن');
       if (cloudData) {
         if (!initial && (hasUnsyncedLocalChanges || pushInFlight || inboxBusy || (Date.now() - lastLocalMutationAt) < 5500)) return;
         const incomingHash = JSON.stringify(cloudData);
-        if (incomingHash !== lastCloudHash) {
+        if (incomingHash !== lastCloudHash || hasUnsyncedLocalChanges) {
           const cloudInit = isCloudDataInitialized(cloudData);
-          const mergedDeletedOffers = Array.from(new Set([...(appState.deletedOfferIds || []), ...(cloudData.deletedOfferIds || [])].map(String))).slice(-60);
-          const mergedDeletedVips = Array.from(new Set([...(appState.deletedVipTierIds || []), ...(cloudData.deletedVipTierIds || [])].map(String))).slice(-60);
-          const mergedDeletedSessions = Array.from(new Set([...(appState.deletedSessionIds || []), ...(cloudData.deletedSessionIds || [])].map(String))).slice(-250);
+          const preserveLocalUnpushed = initial || hasUnsyncedLocalChanges;
+          const mergedDeletedCust = Array.from(new Set([...toArraySafe(appState.deletedCustomerIds), ...toArraySafe(cloudData.deletedCustomerIds)].map(String))).slice(-100);
+          const mergedDeletedOffers = Array.from(new Set([...toArraySafe(appState.deletedOfferIds), ...toArraySafe(cloudData.deletedOfferIds)].map(String))).slice(-60);
+          const mergedDeletedVips = Array.from(new Set([...toArraySafe(appState.deletedVipTierIds), ...toArraySafe(cloudData.deletedVipTierIds)].map(String))).slice(-60);
+          const mergedDeletedSessions = Array.from(new Set([...toArraySafe(appState.deletedSessionIds), ...toArraySafe(cloudData.deletedSessionIds)].map(String))).slice(-250);
+          const mergedDeletedSubs = Array.from(new Set([...toArraySafe(appState.deletedSubIds), ...toArraySafe(cloudData.deletedSubIds)].map(String))).slice(-100);
+          const mergedDeletedDaily = Array.from(new Set([...toArraySafe(appState.deletedDailyIds), ...toArraySafe(cloudData.deletedDailyIds)].map(String))).slice(-250);
+          const mergedDeletedClosed = Array.from(new Set([...toArraySafe(appState.deletedClosedDayIds), ...toArraySafe(cloudData.deletedClosedDayIds)].map(String))).slice(-100);
           const mergedArchivedBeforeTs = Math.max(Number(appState.sessionsArchivedBeforeTs) || 0, Number(cloudData.sessionsArchivedBeforeTs) || 0);
-          const normalizedCloudSessions = (cloudData.sessions || []).map(s => ({ ...s, orders: Array.isArray(s.orders) ? s.orders : (s.orders ? Object.values(s.orders) : []) }));
+          const normalizedCloudSessions = toArraySafe(cloudData.sessions).map(s => ({ ...s, orders: toArraySafe(s.orders) }));
+          const deletedCustSet = new Set(mergedDeletedCust);
+          const deletedDailySet = new Set(mergedDeletedDaily);
+          const deletedClosedSet = new Set(mergedDeletedClosed);
+          const deletedSubSet = new Set(mergedDeletedSubs);
+
+          const cloudCustomers = toArraySafe(cloudData.customers).filter(c => !c || c.id == null || !deletedCustSet.has(String(c.id)));
+          const cloudSubs = toArraySafe(cloudData.subscriptions).filter(s => !s || s.id == null || !deletedSubSet.has(String(s.id)));
+          const cloudDaily = toArraySafe(cloudData.daily).filter(d => !d || d.id == null || !deletedDailySet.has(String(d.id)));
+          const cloudWithdrawals = toArraySafe(cloudData.withdrawals);
+          const cloudHallRes = toArraySafe(cloudData.hallReservations);
+          const cloudClosed = toArraySafe(cloudData.closedDays).filter(r => !r || r.id == null || !deletedClosedSet.has(String(r.id)));
+          const cloudFeedbacks = toArraySafe(cloudData.feedbacks);
+
+          const nextCustomers = preserveLocalUnpushed
+            ? mergeByUpdatedAtKeepBoth(appState.customers, cloudCustomers, deletedCustSet)
+            : cloudCustomers;
+          const nextSubs = preserveLocalUnpushed
+            ? mergeByUpdatedAtKeepBoth(appState.subscriptions, cloudSubs, deletedSubSet)
+            : cloudSubs;
           const nextSessions = mergeSessionsTwoWay(
-            hasUnsyncedLocalChanges ? (appState.sessions || []) : [],
+            preserveLocalUnpushed ? toArraySafe(appState.sessions) : [],
             normalizedCloudSessions,
             new Set(mergedDeletedSessions),
             mergedArchivedBeforeTs
           );
+          const hallMerge = mergeHallSessionTwoWay(
+            preserveLocalUnpushed ? appState.hallSession : null,
+            cloudData.hallSession,
+            appState.hallSessionEndedAt,
+            cloudData.hallSessionEndedAt
+          );
+          const nextDaily = preserveLocalUnpushed ? mergeByIdKeepBoth(appState.daily, cloudDaily, deletedDailySet) : cloudDaily;
+          const nextWithdrawals = preserveLocalUnpushed ? mergeByIdKeepBoth(appState.withdrawals, cloudWithdrawals) : cloudWithdrawals;
+          const nextClosed = preserveLocalUnpushed ? mergeByIdKeepBoth(appState.closedDays, cloudClosed, deletedClosedSet) : cloudClosed;
+          const nextHallRes = preserveLocalUnpushed ? mergeByIdKeepBoth(appState.hallReservations, cloudHallRes) : cloudHallRes;
+          const nextFeedbacks = preserveLocalUnpushed ? mergeByIdKeepBoth(appState.feedbacks, cloudFeedbacks) : cloudFeedbacks;
+
+          if (preserveLocalUnpushed && (
+            hasUnsyncedLocalChanges ||
+            nextSubs.length > cloudSubs.length ||
+            nextCustomers.length > cloudCustomers.length ||
+            nextDaily.length > cloudDaily.length ||
+            nextSessions.length > normalizedCloudSessions.length
+          )) {
+            shouldPushMergedUp = true;
+          }
+
           appState = {
             ...appState,
             ...cloudData,
             listsInitialized: cloudInit || !!appState.listsInitialized,
+            deletedCustomerIds: mergedDeletedCust,
             deletedOfferIds: mergedDeletedOffers,
             deletedVipTierIds: mergedDeletedVips,
             deletedSessionIds: mergedDeletedSessions,
+            deletedSubIds: mergedDeletedSubs,
+            deletedDailyIds: mergedDeletedDaily,
+            deletedClosedDayIds: mergedDeletedClosed,
+            hallSessionEndedAt: hallMerge.endedAt,
             sessionsArchivedBeforeTs: mergedArchivedBeforeTs,
-            customers: cloudData.customers || [],
+            customers: nextCustomers,
             sessions: nextSessions,
-            hallSession: cloudData.hallSession ? { ...cloudData.hallSession, orders: Array.isArray(cloudData.hallSession.orders) ? cloudData.hallSession.orders : (cloudData.hallSession.orders ? Object.values(cloudData.hallSession.orders) : []) } : null,
-            subscriptions: cloudData.subscriptions || [],
-            daily: cloudData.daily || [],
-            withdrawals: cloudData.withdrawals || [],
-            hallReservations: cloudData.hallReservations || [],
-            closedDays: cloudData.closedDays || [],
-            deletedCustomerIds: Array.isArray(cloudData.deletedCustomerIds) ? cloudData.deletedCustomerIds : (appState.deletedCustomerIds || []),
-            users: Array.isArray(cloudData.users) ? cloudData.users : [],
+            hallSession: hallMerge.hallSession,
+            subscriptions: nextSubs,
+            daily: nextDaily,
+            withdrawals: nextWithdrawals,
+            hallReservations: nextHallRes,
+            closedDays: nextClosed,
+            users: toArraySafe(cloudData.users),
             loyaltyOffers: reconcileCloudList(cloudData.loyaltyOffers, appState.loyaltyOffers, cloudInit, new Set(mergedDeletedOffers)),
             milestone: { ...appState.milestone, ...(cloudData.milestone || {}) },
             vipTiers: reconcileCloudList(cloudData.vipTiers, appState.vipTiers, cloudInit, new Set(mergedDeletedVips)),
             wifi: { ...appState.wifi, ...(cloudData.wifi || {}) },
-            announcements: cloudData.announcements || [],
-            socialLinks: cloudData.socialLinks || [],
-            posters: cloudData.posters || [],
-            feedbacks: cloudData.feedbacks || [],
+            announcements: toArraySafe(cloudData.announcements),
+            socialLinks: toArraySafe(cloudData.socialLinks),
+            posters: toArraySafe(cloudData.posters),
+            feedbacks: nextFeedbacks,
             packages: reconcileCloudList(cloudData.packages, appState.packages, cloudInit),
             products: reconcileCloudList(cloudData.products, appState.products, cloudInit),
             settings: { ...appState.settings, ...(cloudData.settings || {}) }
@@ -3435,7 +3615,7 @@ async function pullStateFromCloud(initial = false) {
           }
         }
       } else if (initial) {
-        await pushStateToCloud();
+        shouldPushMergedUp = true;
       }
     }
   } catch (e) {
@@ -3449,6 +3629,9 @@ async function pullStateFromCloud(initial = false) {
     }
   } finally {
     isSyncing = false;
+  }
+  if (shouldPushMergedUp) {
+    await pushStateToCloud(true);
   }
 }
 
@@ -3468,7 +3651,7 @@ function updateCloudBadge(status, text) {
     error: 'bg-rose-500'
   };
   el.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border ${styles[status]}`;
-  el.innerHTML = `<span class="w-2 h-2 rounded-full ${dots[status]}"></span><span>${text}</span>`;
+  el.innerHTML = `<span class="w-2 h-2 rounded-full ${dots[status]}"></span><span>${escapeHtml(text)}</span>`;
 }
 
 // ==================== NAVIGATION ====================
@@ -3618,9 +3801,10 @@ let scanToastTimer = null;
 
 // ==================== ACTIVE SUBSCRIPTION HELPER ====================
 function getActiveCustomerSub(customerId, nowTs = getTrueNow()) {
-  if (!customerId) return null;
+  if (customerId == null || customerId === '') return null;
+  const cid = String(customerId);
   return (appState.subscriptions || []).find(s =>
-    s.customerId === customerId && Number(s.remainingHours) > 0 && (!s.expiresAt || s.expiresAt > nowTs)
+    s && String(s.customerId) === cid && Number(s.remainingHours) > 0 && (!s.expiresAt || Number(s.expiresAt) > nowTs)
   ) || null;
 }
 
@@ -3765,6 +3949,7 @@ function payCustomerDebt(custId) {
   const actualPay = Math.min(cust.debtBalance, pay);
   cust.debtBalance = Math.max(0, Math.round((cust.debtBalance || 0) - actualPay));
   const now = getTrueNow();
+  cust.updatedAt = now;
   appState.daily.unshift({
     id: Date.now() + Math.floor(Math.random() * 1000),
     date: formatDateTime12(now),
@@ -4102,7 +4287,7 @@ async function refreshQrCamerasList(restartAfter = false) {
     sel.innerHTML = devices.map((cam, idx) => {
       const label = cam.label || `كاميرا ${idx + 1} (USB / مدمجة)`;
       const selected = cam.id === savedCamId ? 'selected' : '';
-      return `<option value="${cam.id}" ${selected}>📷 ${label}</option>`;
+      return `<option value="${escapeHtml(cam.id)}" ${selected}>📷 ${escapeHtml(label)}</option>`;
     }).join('');
 
     const chosenId = sel.value || devices[0].id;
@@ -4221,12 +4406,13 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
     note = `جلسة مجانية من رصيد المكافآت (${freeUsed} ساعة) + طلبات (${ordersTotal.toLocaleString()})`;
   } else if (mode === 'sub') {
     const sub = appState.subscriptions.find(s =>
-      s.customerId === session.customerId && s.remainingHours > 0 && (!s.expiresAt || s.expiresAt > now)
+      s && String(s.customerId) === String(session.customerId) && Number(s.remainingHours) > 0 && (!s.expiresAt || Number(s.expiresAt) > now)
     );
     if (sub) {
       const peopleCount = sub.isShared ? Math.max(1, parseInt(session.peopleCount, 10) || 1) : 1;
       const subDeduct = calculateSubDeductHours(elapsed, sub, peopleCount);
       sub.remainingHours = Math.max(0, +(sub.remainingHours - subDeduct.hours).toFixed(2));
+      sub.updatedAt = now;
       timeCost = 0;
       note = `خصم من باقة (${sub.packageName}${sub.isShared ? ' - مشتركة 👥 ' + peopleCount + ' أشخاص' : ''}) بمقدار ${subDeduct.hours} ساعة (${subDeduct.label}) + طلبات`;
     }
@@ -4234,6 +4420,7 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
 
   if (cust) {
     cust.totalLifetimeHours = +((cust.totalLifetimeHours || 0) + hoursSpent).toFixed(2);
+    cust.updatedAt = now;
     if (mode === 'cash') {
       if (autoDed.vipTierToClaim) {
         cust.claimedVipTierIds = Array.isArray(cust.claimedVipTierIds) ? cust.claimedVipTierIds : [];
@@ -4284,6 +4471,7 @@ function finalizeCustomerSessionCheckout(session, mode = 'cash') {
   const dailyTxId = Date.now() + Math.floor(Math.random() * 1000);
   if (mode === 'debt' && cust && grandTotal > 0) {
     cust.debtBalance = Math.round((Number(cust.debtBalance) || 0) + grandTotal);
+    cust.updatedAt = now;
     session.isDebt = true;
     session.dailyTxId = null;
   } else {
@@ -4394,7 +4582,7 @@ function openNewSessionModal() {
     appState.customers.map(c => {
       const sub = getActiveCustomerSub(c.id);
       const tag = sub && sub.isShared ? ' [باقة مشتركة 👥]' : '';
-      return `<option value="${c.id}">${c.name} (${c.code})${tag}</option>`;
+      return `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.code)})${tag}</option>`;
     }).join('');
   document.getElementById('sessionGuestName').value = '';
   onNewSessionCustomerChanged('');
@@ -4521,11 +4709,11 @@ function openSessionDetail(sessionId) {
 
   // Check free hours & active valid subscriptions
   const now = getTrueNow();
-  const cust = appState.customers.find(c => c.id === session.customerId);
+  const cust = appState.customers.find(c => String(c.id) === String(session.customerId));
   const sub = appState.subscriptions.find(s =>
-    s.customerId === session.customerId &&
-    s.remainingHours > 0 &&
-    (!s.expiresAt || s.expiresAt > now)
+    s && String(s.customerId) === String(session.customerId) &&
+    Number(s.remainingHours) > 0 &&
+    (!s.expiresAt || Number(s.expiresAt) > now)
   );
   document.getElementById('btnUseFreeHour').classList.toggle('hidden', !(cust && (cust.freeHours || 0) >= 1));
   document.getElementById('btnUseSubHour').classList.toggle('hidden', !sub);
@@ -4599,10 +4787,10 @@ function renderModalProductsButtons() {
   const box = document.getElementById('modalProductsButtons');
   if (!box) return;
   const renderBtn = (p) => `
-    <button onclick="addProductToSession(${selectedSessionId}, ${p.id})"
+    <button onclick="addProductToSession(${Number(selectedSessionId)}, ${Number(p.id)})"
       class="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50 text-xs font-bold transition">
-      <span>${p.icon} ${p.name}</span>
-      <span class="text-sky-600">${p.price.toLocaleString()}</span>
+      <span>${escapeHtml(p.icon)} ${escapeHtml(p.name)}</span>
+      <span class="text-sky-600">${Number(p.price || 0).toLocaleString()}</span>
     </button>`;
   if (filtered.length === 0) {
     box.innerHTML = '<p class="text-center text-xs text-slate-400 py-3 font-bold">لا يوجد منتج مطابق للبحث</p>';
@@ -4771,7 +4959,7 @@ function updateModalSessionLiveNumbers() {
   } else {
     if (sharedBar) sharedBar.classList.add('hidden');
     document.getElementById('modalSessionTimeCost').innerHTML = bill.autoFreeLabel
-      ? `${formatMoney(bill.timeCost)}<span class="block text-[10px] font-black text-emerald-600 mt-0.5">${bill.autoFreeLabel}</span>`
+      ? `${formatMoney(bill.timeCost)}<span class="block text-[10px] font-black text-emerald-600 mt-0.5">${escapeHtml(bill.autoFreeLabel)}</span>`
       : formatMoney(bill.timeCost);
   }
   document.getElementById('modalSessionGrandTotal').textContent = formatMoney(netTotal);
@@ -4792,9 +4980,9 @@ function updateModalSessionLiveNumbers() {
   } else {
     listEl.innerHTML = session.orders.map((o, idx) => `
       <div class="flex items-center justify-between bg-white px-3 py-1.5 rounded-lg border">
-        <span class="font-bold text-slate-700">${o.name} <span class="text-[10px] text-slate-400">(${o.time})</span></span>
+        <span class="font-bold text-slate-700">${escapeHtml(o.name)} <span class="text-[10px] text-slate-400">(${escapeHtml(o.time)})</span></span>
         <div class="flex items-center gap-2">
-          <span class="font-extrabold text-emerald-600">${o.price.toLocaleString()} ل.س</span>
+          <span class="font-extrabold text-emerald-600">${Number(o.price || 0).toLocaleString()} ل.س</span>
           <button onclick="removeOrderFromSession(${session.id}, ${idx})" class="text-rose-500 hover:text-rose-700 font-bold text-xs">✕</button>
         </div>
       </div>
@@ -4908,6 +5096,10 @@ function adminDeleteCheckedOutSession(event, sessionId) {
 
   const txIdx = findMatchingDailyTxIndex(s);
   if (txIdx !== -1) {
+    const removedTx = appState.daily[txIdx];
+    if (removedTx && removedTx.id != null) {
+      appState.deletedDailyIds = Array.from(new Set([...(appState.deletedDailyIds || []).map(String), String(removedTx.id)])).slice(-250);
+    }
     appState.daily.splice(txIdx, 1);
   }
   appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []).map(String), String(sessionId)])).slice(-250);
@@ -4956,6 +5148,7 @@ function setCustomerChosenOffer(custId, offerId) {
   const c = appState.customers.find(x => x.id === custId);
   if (!c) return;
   c.selectedOfferId = Number(offerId) || null;
+  c.updatedAt = getTrueNow();
   checkAndAwardLoyalty(c);
   pushStateToCloud();
   renderLoyalty();
@@ -4966,6 +5159,7 @@ function redeemCustomerPerk(custId, perkIndex) {
   const c = appState.customers.find(x => x.id === custId);
   if (!c || !Array.isArray(c.earnedPerks)) return;
   const removed = c.earnedPerks.splice(perkIndex, 1)[0];
+  c.updatedAt = getTrueNow();
   logAudit('تسليم هدية عرض', `${c.name}: ${removed}`);
   pushStateToCloud();
   renderLoyalty();
@@ -5006,12 +5200,14 @@ function startHallFromReservation(resId) {
   if (appState.hallSession) return alert('القاعة محجوزة حالياً بالفعل!');
   const r = (appState.hallReservations || []).find(x => x.id === resId);
   if (!r) return;
+  const nowHall = getTrueNow();
   appState.hallSession = {
     id: Date.now(),
     renterName: r.name,
-    renterPhone: r.phone || '',
+    phone: r.phone || '',
     notes: `${r.notes || 'حجز مسبق'}${r.deposit > 0 ? ` (عربون مدفوع: ${formatMoney(r.deposit)})` : ''}`,
-    startTime: getTrueNow(),
+    startTime: nowHall,
+    updatedAt: nowHall,
     hourlyRate: appState.settings.hallHourlyRate || 25000,
     orders: []
   };
@@ -5031,12 +5227,12 @@ function renderHallReservations() {
     <div class="p-4 rounded-2xl border border-amber-200 bg-amber-50/40 flex flex-col justify-between gap-2.5">
       <div>
         <div class="flex justify-between items-center text-[11px] font-black text-amber-800">
-          <span>📅 ${r.date} • 🕒 ${r.time}</span>
+          <span>📅 ${escapeHtml(r.date)} • 🕒 ${escapeHtml(r.time)}</span>
           ${r.deposit > 0 ? `<span class="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">عربون: ${formatMoney(r.deposit)}</span>` : ''}
         </div>
-        <h4 class="font-black text-slate-800 text-sm mt-1">${r.name}</h4>
-        ${r.phone ? `<p class="text-[11px] text-slate-500 font-bold" dir="ltr">${r.phone}</p>` : ''}
-        ${r.notes ? `<p class="text-[11px] text-slate-600 mt-1">📝 ${r.notes}</p>` : ''}
+        <h4 class="font-black text-slate-800 text-sm mt-1">${escapeHtml(r.name)}</h4>
+        ${r.phone ? `<p class="text-[11px] text-slate-500 font-bold" dir="ltr">${escapeHtml(r.phone)}</p>` : ''}
+        ${r.notes ? `<p class="text-[11px] text-slate-600 mt-1">📝 ${escapeHtml(r.notes)}</p>` : ''}
       </div>
       <div class="flex items-center gap-1.5 pt-2 border-t border-amber-200/70">
         <button onclick="startHallFromReservation(${r.id})" class="flex-1 bg-amber-500 hover:bg-amber-600 text-white font-black py-1.5 rounded-xl text-[11px] transition">▶️ بدء الجلسة الآن</button>
@@ -5056,7 +5252,7 @@ function renderHallTab() {
     if (existingSelect) {
       const prevVal = existingSelect.value;
       existingSelect.innerHTML = `<option value="">-- مستأجر خارجي / إدخال يدوي --</option>` +
-        appState.customers.map(c => `<option value="${c.id}">${c.name} (${c.phone} - ${c.code})</option>`).join('');
+        appState.customers.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.phone)} - ${escapeHtml(c.code)})</option>`).join('');
       existingSelect.value = prevVal;
       return;
     }
@@ -5074,7 +5270,7 @@ function renderHallTab() {
             <label class="block text-xs font-bold text-slate-600 mb-1">اختيار من الزبائن المسجلين (اختياري)</label>
             <select id="hallCustomerSelect" onchange="fillHallFromCustomer(this.value)" class="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold">
               <option value="">-- مستأجر خارجي / إدخال يدوي --</option>
-              ${appState.customers.map(c => `<option value="${c.id}">${c.name} (${c.phone} - ${c.code})</option>`).join('')}
+              ${appState.customers.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.phone)} - ${escapeHtml(c.code)})</option>`).join('')}
             </select>
           </div>
           <div>
@@ -5118,8 +5314,8 @@ function renderHallTab() {
                   ✏️ تعديل وقت الدخول
                 </button>
               </div>
-              <h3 class="text-2xl font-black text-slate-800 mt-2">${hs.renterName}</h3>
-              <p class="text-xs text-slate-500 mt-1">📱 ${hs.phone || 'بدون رقم'} | 📝 ${hs.notes || 'بدون ملاحظات'} | 🕒 دخول: ${formatTime12(hs.startTime, false)}</p>
+              <h3 class="text-2xl font-black text-slate-800 mt-2">${escapeHtml(hs.renterName)}</h3>
+              <p class="text-xs text-slate-500 mt-1">📱 ${escapeHtml(hs.phone || hs.renterPhone || 'بدون رقم')} | 📝 ${escapeHtml(hs.notes || 'بدون ملاحظات')} | 🕒 دخول: ${formatTime12(hs.startTime, false)}</p>
             </div>
             <div class="text-left bg-slate-900 text-white px-5 py-3 rounded-2xl">
               <p class="text-[11px] text-sky-400 font-bold">الوقت المنقضي</p>
@@ -5172,9 +5368,9 @@ function renderHallTab() {
                 <option value="amount" ${(hs.discountType || 'amount') === 'amount' ? 'selected' : ''}>مبلغ (ل.س)</option>
                 <option value="percent" ${hs.discountType === 'percent' ? 'selected' : ''}>نسبة (%)</option>
               </select>
-              <input id="hallDiscountValue" type="number" min="0" placeholder="0" value="${hs.discountValue || ''}" oninput="onHallDiscountInputChange()" dir="ltr"
+              <input id="hallDiscountValue" type="number" min="0" placeholder="0" value="${escapeHtml(hs.discountValue || '')}" oninput="onHallDiscountInputChange()" dir="ltr"
                 class="w-24 px-2.5 py-1.5 bg-white border border-rose-200 rounded-xl text-xs font-black text-center">
-              <input id="hallDiscountNote" type="text" placeholder="سبب الخصم (اختياري)" value="${hs.discountNote || ''}" oninput="onHallDiscountInputChange()"
+              <input id="hallDiscountNote" type="text" placeholder="سبب الخصم (اختياري)" value="${escapeHtml(hs.discountNote || '')}" oninput="onHallDiscountInputChange()"
                 class="w-36 sm:w-44 px-2.5 py-1.5 bg-white border border-rose-200 rounded-xl text-xs font-bold">
             </div>
           </div>
@@ -5205,9 +5401,9 @@ function renderHallTab() {
             ${(hs.orders || []).length === 0 ? '<p class="text-xs text-slate-400 text-center py-6">لا توجد طلبات مسجلة</p>' :
               hs.orders.map((o, i) => `
                 <div class="flex justify-between items-center bg-slate-50 px-3 py-2 rounded-xl border">
-                  <span class="font-bold">${o.name}</span>
+                  <span class="font-bold">${escapeHtml(o.name)}</span>
                   <div class="flex items-center gap-2">
-                    <span class="font-extrabold text-emerald-600">${o.price.toLocaleString()}</span>
+                    <span class="font-extrabold text-emerald-600">${Number(o.price || 0).toLocaleString()}</span>
                     <button onclick="removeHallOrder(${i})" class="text-rose-500 font-bold text-xs">✕</button>
                   </div>
                 </div>
@@ -5232,12 +5428,15 @@ function startHallBooking() {
   if (!canWrite(false)) return;
   const name = document.getElementById('hallRenterName').value.trim();
   if (!name) return alert('يرجى إدخال اسم المستأجر أو الجهة');
+  const nowHall = getTrueNow();
   appState.hallSession = {
+    id: nowHall,
     renterName: name,
     phone: document.getElementById('hallRenterPhone').value.trim(),
     hourlyRate: Number(document.getElementById('hallCustomRate').value) || appState.settings.hallHourlyRate || 25000,
     notes: document.getElementById('hallNotes').value.trim(),
-    startTime: getTrueNow(),
+    startTime: nowHall,
+    updatedAt: nowHall,
     orders: []
   };
   pushStateToCloud();
@@ -5252,12 +5451,14 @@ function addProductToHall(prodId) {
     appState.hallSession.orders = appState.hallSession.orders ? Object.values(appState.hallSession.orders) : [];
   }
   const prevSearch = document.getElementById('hallProductsSearchInput')?.value || '';
+  const nowOrd = getTrueNow();
   appState.hallSession.orders.push({
     id: Date.now() + Math.random(),
     name: prod.name,
     price: Number(prod.price) || 0,
-    time: formatTime12(getTrueNow(), false)
+    time: formatTime12(nowOrd, false)
   });
+  appState.hallSession.updatedAt = nowOrd;
   SoundFX.itemAdd();
   pushStateToCloud();
   renderHallTab();
@@ -5276,6 +5477,7 @@ function removeHallOrder(idx) {
     appState.hallSession.orders = appState.hallSession.orders ? Object.values(appState.hallSession.orders) : [];
   }
   appState.hallSession.orders.splice(idx, 1);
+  appState.hallSession.updatedAt = getTrueNow();
   SoundFX.remove();
   pushStateToCloud();
   renderHallTab();
@@ -5284,7 +5486,8 @@ function removeHallOrder(idx) {
 function cancelHallBookingMistake() {
   if (!canWrite(false) || !appState.hallSession) return;
   const hs = appState.hallSession;
-  const elapsed = getTrueNow() - hs.startTime;
+  const nowEnd = getTrueNow();
+  const elapsed = nowEnd - hs.startTime;
   if (!confirm(`هل تريد حذف حجز القاعة لـ "${hs.renterName}" كـ (دخول بالخطأ) بدون احتساب أي مبلغ؟\n(المدة المنقضية: ${formatDuration(elapsed)})`)) return;
 
   appState.sessions.push({
@@ -5293,7 +5496,8 @@ function cancelHallBookingMistake() {
     customerName: `${hs.renterName} (حجز قاعة)`,
     customerCode: 'قاعة كاملة',
     startTime: hs.startTime,
-    endTime: getTrueNow(),
+    endTime: nowEnd,
+    updatedAt: nowEnd,
     finalDuration: formatDuration(elapsed),
     finalAmount: 0,
     orders: [],
@@ -5302,6 +5506,7 @@ function cancelHallBookingMistake() {
     isHallDeleted: true
   });
   appState.hallSession = null;
+  appState.hallSessionEndedAt = nowEnd;
   SoundFX.remove();
   pushStateToCloud();
   renderAll();
@@ -5327,6 +5532,7 @@ function onHallDiscountInputChange() {
   appState.hallSession.discountType = document.getElementById('hallDiscountType')?.value || 'amount';
   appState.hallSession.discountValue = Math.max(0, Number(document.getElementById('hallDiscountValue')?.value) || 0);
   appState.hallSession.discountNote = (document.getElementById('hallDiscountNote')?.value || '').trim();
+  appState.hallSession.updatedAt = getTrueNow();
   const elapsed = getTrueNow() - appState.hallSession.startTime;
   const cost = calculateTimeCost(elapsed, appState.hallSession.hourlyRate);
   const ordersTot = (appState.hallSession.orders || []).reduce((s, o) => s + o.price, 0);
@@ -5357,9 +5563,9 @@ function buildHallProductsGridHtml() {
     return matchSearch && matchCat;
   });
   const renderBtn = (p) => `
-    <button onclick="addProductToHall(${p.id})" class="p-2.5 rounded-xl border hover:border-amber-400 hover:bg-amber-50 text-xs font-bold flex justify-between items-center transition">
-      <span>${p.icon} ${p.name}</span>
-      <span class="text-amber-700">${p.price.toLocaleString()}</span>
+    <button onclick="addProductToHall(${Number(p.id)})" class="p-2.5 rounded-xl border hover:border-amber-400 hover:bg-amber-50 text-xs font-bold flex justify-between items-center transition">
+      <span>${escapeHtml(p.icon)} ${escapeHtml(p.name)}</span>
+      <span class="text-amber-700">${Number(p.price || 0).toLocaleString()}</span>
     </button>`;
   if (filtered.length === 0) return '<p class="text-center text-xs text-slate-400 py-3 font-bold">لا يوجد منتج مطابق للبحث</p>';
   if (hallActiveCategory === 'all') {
@@ -5426,6 +5632,7 @@ function saveEditedHallStartTime() {
   const newTs = new Date(y, m - 1, d, hourVal, minVal, 0).getTime();
   if (isNaN(newTs)) return alert('وقت غير صالح');
   appState.hallSession.startTime = newTs;
+  appState.hallSession.updatedAt = getTrueNow();
   SoundFX.success();
   pushStateToCloud();
   renderAll();
@@ -5434,7 +5641,8 @@ function saveEditedHallStartTime() {
 function checkoutHallBooking() {
   if (!canWrite(false) || !appState.hallSession) return;
   const hs = appState.hallSession;
-  const elapsed = getTrueNow() - hs.startTime;
+  const nowEnd = getTrueNow();
+  const elapsed = nowEnd - hs.startTime;
   const timeCost = calculateTimeCost(elapsed, hs.hourlyRate);
   const ordersTotal = (hs.orders || []).reduce((s, o) => s + o.price, 0);
   const { discountSyp, netTotal } = getHallNetTotal(timeCost, ordersTotal);
@@ -5444,13 +5652,14 @@ function checkoutHallBooking() {
 
   appState.daily.unshift({
     id: Date.now(),
-    date: formatDateTime12(getTrueNow()),
-    isoDate: getLocalIsoDate(getTrueNow()),
+    date: formatDateTime12(nowEnd),
+    isoDate: getLocalIsoDate(nowEnd),
     type: 'حجز قاعة كاملة',
     title: `${hs.renterName} (${formatDuration(elapsed)})${discountSuffix}`,
     amount: netTotal
   });
   appState.hallSession = null;
+  appState.hallSessionEndedAt = nowEnd;
   pushStateToCloud();
   renderAll();
 }
@@ -5551,7 +5760,8 @@ function saveNewCustomer() {
     code,
     accumulatedHours: 0,
     totalLifetimeHours: 0,
-    freeHours: 0
+    freeHours: 0,
+    updatedAt: getTrueNow()
   };
   appState.customers.push(newCustomerObj);
   document.getElementById('newCustName').value = '';
@@ -5657,6 +5867,7 @@ function saveEditedCustomer() {
   c.totalLifetimeHours = totalH;
   c.accumulatedHours = accH;
   c.freeHours = freeH;
+  c.updatedAt = getTrueNow();
 
   // Sync active session if open
   (appState.sessions || []).forEach(s => {
@@ -5686,7 +5897,7 @@ function exportCustomersToExcel() {
   const wb = XLSX.utils.book_new();
   const rows = appState.customers.map((c, i) => {
     const activeSub = (appState.subscriptions || []).find(s =>
-      s.customerId === c.id && s.remainingHours > 0 && (!s.expiresAt || s.expiresAt > now)
+      s && String(s.customerId) === String(c.id) && Number(s.remainingHours) > 0 && (!s.expiresAt || Number(s.expiresAt) > now)
     );
     const activeSess = (appState.sessions || []).find(s => s.customerId === c.id && !s.checkedOut);
     return {
@@ -5822,9 +6033,9 @@ function deleteCustomer(id) {
 // ==================== SUBSCRIPTIONS (HOURS + DAYS + FREE PERK) ====================
 function openNewSubModal() {
   if (!canWrite(false)) return;
-  document.getElementById('subCustomerSelect').innerHTML = appState.customers.map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('');
+  document.getElementById('subCustomerSelect').innerHTML = appState.customers.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.code)})</option>`).join('');
   document.getElementById('subPackageSelect').innerHTML = appState.packages.map(p =>
-    `<option value="${p.id}">${p.name} - ${p.hours} ساعة / ${p.durationDays || 30} يوم (${p.price.toLocaleString()} ل.س)${p.freePerk ? ' + ' + p.freePerk : ''}</option>`
+    `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} - ${p.hours} ساعة / ${p.durationDays || 30} يوم (${Number(p.price || 0).toLocaleString()} ل.س)${p.freePerk ? ' + ' + escapeHtml(p.freePerk) : ''}</option>`
   ).join('');
   const sh = document.getElementById('subIsSharedCheck');
   if (sh) sh.checked = false;
@@ -5833,19 +6044,25 @@ function openNewSubModal() {
 
 function confirmNewSubscription() {
   if (!canWrite(false)) return;
-  const custId = Number(document.getElementById('subCustomerSelect').value);
-  const pkgId = Number(document.getElementById('subPackageSelect').value);
-  const cust = appState.customers.find(c => c.id === custId);
-  const pkg = appState.packages.find(p => p.id === pkgId);
-  if (!cust || !pkg) return;
+  const custIdRaw = document.getElementById('subCustomerSelect').value;
+  const pkgIdRaw = document.getElementById('subPackageSelect').value;
+  const cust = appState.customers.find(c => String(c.id) === String(custIdRaw));
+  const pkg = appState.packages.find(p => String(p.id) === String(pkgIdRaw));
+  if (!cust || !pkg) return alert('يرجى اختيار الزبون والباقة بشكل صحيح');
 
   const now = getTrueNow();
   const days = Number(pkg.durationDays) || 30;
   const expiresAt = now + days * 86400000;
 
+  let newSubId = Math.floor(now);
+  const deletedSubSet = new Set(toArraySafe(appState.deletedSubIds).map(String));
+  while (toArraySafe(appState.subscriptions).some(s => String(s.id) === String(newSubId)) || deletedSubSet.has(String(newSubId))) {
+    newSubId++;
+  }
+
   const isShared = !!(document.getElementById('subIsSharedCheck')?.checked);
   appState.subscriptions.push({
-    id: Date.now(),
+    id: newSubId,
     customerId: cust.id,
     customerName: cust.name,
     packageName: pkg.name,
@@ -5856,17 +6073,22 @@ function confirmNewSubscription() {
     billingMode: pkg.billingMode || '',
     isShared,
     expiresAt: expiresAt,
+    updatedAt: now,
     createdAt: new Date(now).toLocaleDateString('ar-SY')
   });
 
   appState.daily.unshift({
-    id: Date.now() + 1,
+    id: newSubId + 1,
     date: formatDateTime12(now),
     isoDate: getLocalIsoDate(now),
     type: 'اشتراك باقة',
     title: `${cust.name} - ${pkg.name}${isShared ? ' [مشتركة 👥]' : ''} (${days} يوم)`,
     amount: pkg.price
   });
+
+  if (typeof logAudit === 'function') {
+    logAudit('تفعيل اشتراك جديد', `${cust.name} — ${pkg.name} (${pkg.hours} ساعة / ${days} يوم)`);
+  }
 
   closeModal('newSubModal');
   mirrorSingleCustomer(cust);
@@ -5886,10 +6108,10 @@ function renderSubscriptions() {
         <div class="flex justify-between items-start">
           <div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <h4 class="font-black text-slate-800">${s.customerName}</h4>
+              <h4 class="font-black text-slate-800">${escapeHtml(s.customerName)}</h4>
               ${s.isShared ? '<span class="bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black px-2 py-0.5 rounded-full">👥 مشتركة</span>' : '<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">👤 فردية</span>'}
             </div>
-            <p class="text-xs text-sky-600 font-bold">${s.packageName}</p>
+            <p class="text-xs text-sky-600 font-bold">${escapeHtml(s.packageName)}</p>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
             <button onclick="openEditSubscriptionModal(${s.id})" title="تعديل تفاصيل ورصيد الباقة" class="text-amber-700 hover:text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition">✏️ تعديل</button>
@@ -5897,7 +6119,7 @@ function renderSubscriptions() {
             <button onclick="deleteSubscription(${s.id})" class="text-rose-400 hover:text-rose-600 text-xs font-bold px-1">حذف</button>
           </div>
         </div>
-        ${s.freePerk ? `<div class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-1 rounded-xl text-xs font-extrabold">🎁 ${s.freePerk}</div>` : ''}
+        ${s.freePerk ? `<div class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-1 rounded-xl text-xs font-extrabold">🎁 ${escapeHtml(s.freePerk)}</div>` : ''}
         <div class="bg-slate-50 p-3 rounded-xl space-y-1.5 text-xs font-extrabold">
           <div class="flex justify-between">
             <span>الرصيد المتبقي:</span>
@@ -5915,7 +6137,7 @@ function renderSubscriptions() {
 
 function openEditSubscriptionModal(id) {
   if (!canWrite(false)) return;
-  const s = (appState.subscriptions || []).find(x => x.id === id);
+  const s = (appState.subscriptions || []).find(x => String(x.id) === String(id));
   if (!s) return;
   const now = getTrueNow();
   const daysLeft = s.expiresAt ? Math.max(0, Math.ceil((s.expiresAt - now) / 86400000)) : (Number(s.durationDays) || 30);
@@ -5934,8 +6156,8 @@ function openEditSubscriptionModal(id) {
 
 function saveEditedSubscription() {
   if (!canWrite(false)) return;
-  const id = Number(document.getElementById('editSubId').value);
-  const s = (appState.subscriptions || []).find(x => x.id === id);
+  const id = document.getElementById('editSubId').value;
+  const s = (appState.subscriptions || []).find(x => String(x.id) === String(id));
   if (!s) return;
 
   const pkgName = document.getElementById('editSubPackageName').value.trim();
@@ -5957,12 +6179,13 @@ function saveEditedSubscription() {
   s.billingMode = billingMode;
   s.freePerk = freePerk;
   s.isShared = isShared;
+  s.updatedAt = now;
 
   if (typeof logAudit === 'function') {
     logAudit('تعديل باقة مفعلة', `${s.customerName} — ${s.packageName} (متبقي: ${s.remainingHours}/${s.totalHours} سا، ${daysLeft} يوم${isShared ? '، مشتركة' : ''})`);
   }
 
-  const cust = (appState.customers || []).find(c => c.id === s.customerId);
+  const cust = (appState.customers || []).find(c => String(c.id) === String(s.customerId));
   if (cust) mirrorSingleCustomer(cust);
 
   if (typeof SoundFX !== 'undefined' && SoundFX.success) SoundFX.success();
@@ -5973,10 +6196,11 @@ function saveEditedSubscription() {
 
 function toggleSubscriptionShared(id) {
   if (!canWrite(false)) return;
-  const s = appState.subscriptions.find(x => x.id === id);
+  const s = appState.subscriptions.find(x => String(x.id) === String(id));
   if (!s) return;
   s.isShared = !s.isShared;
-  const cust = appState.customers.find(c => c.id === s.customerId);
+  s.updatedAt = getTrueNow();
+  const cust = appState.customers.find(c => String(c.id) === String(s.customerId));
   if (cust) mirrorSingleCustomer(cust);
   pushStateToCloud();
   renderAll();
@@ -5985,9 +6209,206 @@ function toggleSubscriptionShared(id) {
 function deleteSubscription(id) {
   if (!canWrite(true)) return;
   if (!confirm('حذف هذا الاشتراك؟')) return;
-  appState.subscriptions = appState.subscriptions.filter(s => s.id !== id);
+  appState.deletedSubIds = Array.from(new Set([...toArraySafe(appState.deletedSubIds).map(String), String(id)])).slice(-100);
+  appState.subscriptions = toArraySafe(appState.subscriptions).filter(s => String(s.id) !== String(id));
   pushStateToCloud();
   renderAll();
+}
+
+function recoverMissingSubscriptionsFromSources({ customers, subscriptions, packages, daily, memberRecords, deletedSubIds, nowTs }) {
+  const safeCustomers = toArraySafe(customers);
+  const safeSubs = toArraySafe(subscriptions);
+  const safePackages = toArraySafe(packages);
+  const safeDaily = toArraySafe(daily);
+  const deletedSet = new Set(toArraySafe(deletedSubIds).map(String));
+  const results = [];
+  const coveredCustomerIds = new Set();
+
+  safeSubs.forEach(s => {
+    if (!s || s.customerId == null) return;
+    const active = Number(s.remainingHours) > 0 && (!s.expiresAt || Number(s.expiresAt) > nowTs);
+    if (active) coveredCustomerIds.add(String(s.customerId));
+  });
+
+  let nextIdSeed = Math.floor(nowTs);
+  const allocUniqueId = () => {
+    nextIdSeed += 1;
+    while (safeSubs.some(s => String(s.id) === String(nextIdSeed)) || deletedSet.has(String(nextIdSeed))) {
+      nextIdSeed += 1;
+    }
+    return nextIdSeed;
+  };
+
+  if (memberRecords && typeof memberRecords === 'object') {
+    Object.entries(memberRecords).forEach(([codeKey, rec]) => {
+      if (!rec || !rec.sub) return;
+      const sub = rec.sub;
+      const remH = Number(sub.remainingHours) || 0;
+      const exp = sub.expiresAt ? Number(sub.expiresAt) : null;
+      if (remH <= 0 || (exp && exp <= nowTs)) return;
+      const cust = safeCustomers.find(c =>
+        (sub.customerId != null && String(c.id) === String(sub.customerId)) ||
+        normCodeCompare(c.code) === normCodeCompare(codeKey)
+      );
+      if (!cust || coveredCustomerIds.has(String(cust.id))) return;
+      coveredCustomerIds.add(String(cust.id));
+      results.push({
+        source: 'members',
+        reason: 'موجود في بطاقة الزبون العامة على السحابة ومفقود من قائمة الاشتراكات',
+        customer: cust,
+        subscription: {
+          id: allocUniqueId(),
+          customerId: cust.id,
+          customerName: cust.name,
+          packageName: String(sub.packageName || 'باقة مستعادة'),
+          totalHours: Number(sub.totalHours) || remH,
+          remainingHours: remH,
+          durationDays: Number(sub.durationDays) || 30,
+          freePerk: String(sub.freePerk || ''),
+          billingMode: String(sub.billingMode || ''),
+          isShared: Boolean(sub.isShared),
+          expiresAt: exp || (nowTs + (Number(sub.durationDays) || 30) * 86400000),
+          updatedAt: nowTs,
+          createdAt: new Date(nowTs).toLocaleDateString('ar-SY')
+        }
+      });
+    });
+  }
+
+  const cutoffTs = nowTs - 45 * 86400000;
+  safeDaily.forEach(tx => {
+    if (!tx || tx.type !== 'اشتراك باقة') return;
+    const txTs = Number(tx.id) > 1000000000000 ? Number(tx.id) : (tx.isoDate ? new Date(`${tx.isoDate}T12:00:00`).getTime() : 0);
+    if (txTs && txTs < cutoffTs) return;
+    const title = String(tx.title || '');
+    const dashIdx = title.indexOf(' - ');
+    if (dashIdx <= 0) return;
+    const custNamePart = title.slice(0, dashIdx).trim();
+    const restPart = title.slice(dashIdx + 3).trim();
+    const cust = safeCustomers.find(c => String(c.name || '').trim() === custNamePart);
+    if (!cust || coveredCustomerIds.has(String(cust.id))) return;
+    const hasSubAfterTx = safeSubs.some(s =>
+      String(s.customerId) === String(cust.id) &&
+      Math.max(Number(s.updatedAt) || 0, Number(s.id) || 0) >= txTs - 60000
+    );
+    if (hasSubAfterTx) return;
+    const cleanPkgTitle = restPart.replace(/\s*\[مشتركة[^\]]*\]/, '').replace(/\s*\(\d+\s*يوم\)\s*$/, '').trim();
+    const isShared = restPart.includes('[مشتركة');
+    const daysMatch = restPart.match(/\((\d+)\s*يوم\)/);
+    const matchedPkg = safePackages.find(p => String(p.name || '').trim() === cleanPkgTitle)
+      || safePackages.find(p => Number(p.price) === Number(tx.amount));
+    const durationDays = Number(daysMatch && daysMatch[1]) || Number(matchedPkg && matchedPkg.durationDays) || 30;
+    const baseStartTs = txTs > 0 ? txTs : nowTs;
+    const expiresAt = baseStartTs + durationDays * 86400000;
+    if (expiresAt <= nowTs) return;
+    const totalHours = Number(matchedPkg && matchedPkg.hours) || 10;
+    coveredCustomerIds.add(String(cust.id));
+    results.push({
+      source: 'daily',
+      reason: `مسجّل في الحركات المالية (${tx.isoDate || tx.date || 'حديثاً'}) بدون اشتراك ظاهر`,
+      customer: cust,
+      subscription: {
+        id: allocUniqueId(),
+        customerId: cust.id,
+        customerName: cust.name,
+        packageName: (matchedPkg && matchedPkg.name) || cleanPkgTitle || 'باقة مستعادة',
+        totalHours,
+        remainingHours: totalHours,
+        durationDays,
+        freePerk: (matchedPkg && matchedPkg.freePerk) || '',
+        billingMode: (matchedPkg && matchedPkg.billingMode) || '',
+        isShared,
+        expiresAt,
+        updatedAt: nowTs,
+        createdAt: new Date(baseStartTs).toLocaleDateString('ar-SY')
+      }
+    });
+  });
+
+  return results;
+}
+
+async function checkAndRecoverMissingSubscriptions() {
+  if (!canWrite(false)) return;
+  const nowTs = getTrueNow();
+  let memberRecords = {};
+  let cloudSyncedOk = false;
+  try {
+    const tok = await fbToken();
+    if (tok) {
+      await pullStateFromCloud(true);
+      cloudSyncedOk = true;
+      const mr = await fetch(await fbUrl('members'));
+      if (mr.ok) {
+        const bulk = await mr.json();
+        if (bulk && typeof bulk === 'object') memberRecords = bulk;
+      } else {
+        // Firebase rules allow per-customer /members/{code} reads rather than bulk /members listing
+        const activeSubCustSet = new Set(
+          toArraySafe(appState.subscriptions)
+            .filter(s => s && Number(s.remainingHours) > 0 && (!s.expiresAt || Number(s.expiresAt) > nowTs))
+            .map(s => String(s.customerId))
+        );
+        const candidatesToScan = toArraySafe(appState.customers).filter(c => c && c.code && !activeSubCustSet.has(String(c.id)));
+        const BATCH = 15;
+        for (let i = 0; i < candidatesToScan.length; i += BATCH) {
+          const slice = candidatesToScan.slice(i, i + BATCH);
+          await Promise.all(slice.map(async (cust) => {
+            const ck = pubCodeKey(cust.code);
+            if (!ck) return;
+            try {
+              const r = await fetch(`${FIREBASE_DB_URL}/members/${ck}.json?_t=${Date.now()}`);
+              if (r.ok) {
+                const rec = await r.json();
+                if (rec && typeof rec === 'object') memberRecords[ck] = rec;
+              }
+            } catch (e) {}
+          }));
+        }
+      }
+    }
+  } catch (e) {}
+
+  const candidates = recoverMissingSubscriptionsFromSources({
+    customers: appState.customers || [],
+    subscriptions: appState.subscriptions || [],
+    packages: appState.packages || [],
+    daily: appState.daily || [],
+    memberRecords,
+    deletedSubIds: appState.deletedSubIds || [],
+    nowTs
+  });
+
+  if (candidates.length === 0) {
+    alert(
+      `✅ نتيجة الفحص السحابي والمالي:\n` +
+      `• عدد الزبائن: ${toArraySafe(appState.customers).length}\n` +
+      `• عدد الاشتراكات المسجلة: ${toArraySafe(appState.subscriptions).length}\n` +
+      `• حالة فحص السحابة: ${cloudSyncedOk ? 'تم الفحص من السحابة (/qc_data و /members) وسجل الحركات المالية' : 'تم الفحص من السجل المحلي وسجل الحركات المالية'}\n\n` +
+      `لم يُعثر على اشتراكات متبقية مفقودة في /members أو في حركات الباقات المسجلة — إذا فُقدت قبل الحفظ السحابي أو استُبدلت من نسخة قديمة على جهاز آخر، يُرجى إعادة تفعيلها عبر زر (تفعيل اشتراك جديد) بعد التأكد من رفع التحديث لجميع الأجهزة.`
+    );
+    return;
+  }
+
+  const lines = candidates.map((c, idx) =>
+    `${idx + 1}) ${c.customer.name} (#${c.customer.code}) — ${c.subscription.packageName} (${c.subscription.remainingHours}/${c.subscription.totalHours} س)\n   السبب: ${c.reason}`
+  ).join('\n');
+
+  if (!confirm(`🎉 تم العثور على ${candidates.length} اشتراك يمكن استعادته:\n\n${lines}\n\nهل تريد استعادتها الآن وإضافتها للقائمة ومزامنتها؟`)) {
+    return;
+  }
+
+  candidates.forEach(c => {
+    appState.subscriptions.push(c.subscription);
+    if (typeof logAudit === 'function') {
+      logAudit('استعادة اشتراك مفقود', `${c.customer.name} — ${c.subscription.packageName} (${c.subscription.remainingHours} ساعة)`);
+    }
+  });
+  SoundFX.success();
+  await pushStateToCloud();
+  await mirrorPublic(true);
+  renderAll();
+  alert(`✅ تمت استعادة ${candidates.length} اشتراك ومزامنتها مع السحابة بنجاح!`);
 }
 
 // ==================== LOYALTY OFFERS & MILESTONE ====================
@@ -6058,6 +6479,7 @@ function adjustCustomerLoyalty(custId, field, delta) {
   const c = appState.customers.find(x => x.id === custId);
   if (!c) return;
   c[field] = Math.max(0, +((c[field] || 0) + delta).toFixed(2));
+  c.updatedAt = getTrueNow();
   if (field === 'accumulatedHours') {
     if (delta > 0) c.totalLifetimeHours = +((c.totalLifetimeHours || 0) + delta).toFixed(2);
     checkAndAwardLoyalty(c);
@@ -6129,6 +6551,7 @@ function claimCustomerVipTier(custId, tierId) {
   }
   if (!confirm(`تأكيد تسليم مكافأة فئة (${t.name}) للزبون (${c.name})؟\nالمكافأة: ${t.reward}\n\nملاحظة: لن يتمكن من استخدامها مرة أخرى.`)) return;
   c.claimedVipTierIds.push(t.id);
+  c.updatedAt = getTrueNow();
   logAudit('تسليم مكافأة VIP (مرة واحدة)', `${c.name} — ${t.name}: ${t.reward}`);
   SoundFX.success();
   pushStateToCloud();
@@ -6161,10 +6584,10 @@ function renderLoyalty() {
       <div class="bg-white p-3.5 rounded-2xl border ${t.active ? 'border-amber-300 shadow-sm' : 'border-slate-200 opacity-60'} flex items-center justify-between gap-2">
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 flex-wrap">
-            <span class="font-black text-amber-900 text-sm">${t.name}</span>
+            <span class="font-black text-amber-900 text-sm">${escapeHtml(t.name)}</span>
             <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${t.hours} ساعة</span>
           </div>
-          <p class="text-[11px] font-bold text-slate-600 mt-1">🎁 ${t.reward}</p>
+          <p class="text-[11px] font-bold text-slate-600 mt-1">🎁 ${escapeHtml(t.reward)}</p>
         </div>
         <div class="flex flex-col gap-1 shrink-0">
           <button onclick="toggleVipTier(${t.id})" class="bg-slate-800 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg">${t.active ? 'إيقاف' : 'تفعيل'}</button>
@@ -6187,8 +6610,8 @@ function renderLoyalty() {
             ${isSingle ? '⏱️ ضمن الجلسة الواحدة فقط' : '🗂️ تراكمي (كل زيارات المركز)'}
           </span>
         </div>
-        <h4 class="font-black text-slate-800 text-lg mt-1.5">${o.title}</h4>
-        <p class="text-sm text-slate-600 font-bold">كل <b>${o.reqHours}</b> ساعات دراسة ⬅️ ${o.freeHours > 0 ? `<b>${o.freeHours}</b> ساعة مجانية` : ''}${o.freeHours > 0 && o.freePerk ? ' + ' : ''}${o.freePerk ? `<span class="text-emerald-700 font-black">🎁 ${o.freePerk}</span>` : ''}</p>
+        <h4 class="font-black text-slate-800 text-lg mt-1.5">${escapeHtml(o.title)}</h4>
+        <p class="text-sm text-slate-600 font-bold">كل <b>${o.reqHours}</b> ساعات دراسة ⬅️ ${o.freeHours > 0 ? `<b>${o.freeHours}</b> ساعة مجانية` : ''}${o.freeHours > 0 && o.freePerk ? ' + ' : ''}${o.freePerk ? `<span class="text-emerald-700 font-black">🎁 ${escapeHtml(o.freePerk)}</span>` : ''}</p>
       </div>
       <div class="flex flex-col gap-2 shrink-0">
         <button onclick="toggleLoyaltyOffer(${o.id})" class="bg-slate-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg">${o.active ? 'إيقاف' : 'تفعيل'}</button>
@@ -6208,15 +6631,15 @@ function renderLoyalty() {
     const vipHtml = achievedTiers.map(t => {
       const isClaimed = claimedIds.some(id => String(id) === String(t.id));
       if (isClaimed) {
-        return `<span class="inline-flex items-center gap-1 bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold px-2 py-0.5 rounded-full">✅ ${t.name} (تم الاستخدام)</span>`;
+        return `<span class="inline-flex items-center gap-1 bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold px-2 py-0.5 rounded-full">✅ ${escapeHtml(t.name)} (تم الاستخدام)</span>`;
       }
-      return `<button onclick="claimCustomerVipTier(${c.id}, ${t.id})" class="inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black px-2.5 py-0.5 rounded-full shadow-sm transition">🎁 تسليم ${t.name}</button>`;
+      return `<button onclick="claimCustomerVipTier(${c.id}, ${t.id})" class="inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black px-2.5 py-0.5 rounded-full shadow-sm transition">🎁 تسليم ${escapeHtml(t.name)}</button>`;
     }).join(' ');
 
     return `
       <tr class="${achievedTiers.length > 0 ? 'bg-amber-50/40' : ''}">
         <td class="p-3 font-bold">
-          <div>${c.name} <span class="text-xs text-slate-400 font-mono">#${c.code}</span></div>
+          <div>${escapeHtml(c.name)} <span class="text-xs text-slate-400 font-mono">#${escapeHtml(c.code)}</span></div>
           ${vipHtml ? `<div class="flex flex-wrap gap-1 mt-1">${vipHtml}</div>` : ''}
         </td>
         <td class="p-3 font-black text-slate-700">${totalH} ساعة</td>
@@ -6260,10 +6683,10 @@ function renderQuickPos() {
     return `
     <div onclick="addToPosCart(${p.id})" class="relative cursor-pointer bg-white p-3 rounded-2xl border ${inCartQty > 0 ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-slate-200 hover:border-sky-400'} shadow-sm text-center space-y-1 transition card-hover select-none">
       ${inCartQty > 0 ? `<span class="absolute top-2 left-2 bg-emerald-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow">×${inCartQty}</span>` : ''}
-      <div class="text-2xl">${p.icon}</div>
-      <div class="font-extrabold text-slate-800 text-xs leading-snug">${p.name}</div>
-      <div class="text-xs font-black text-sky-600">${p.price.toLocaleString()} ل.س</div>
-      ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<div class="text-[10px] font-black ${Number(p.stock) <= 5 ? 'text-rose-600' : 'text-slate-400'}">📦 المتبقي: ${p.stock}</div>` : ''}
+      <div class="text-2xl">${escapeHtml(p.icon)}</div>
+      <div class="font-extrabold text-slate-800 text-xs leading-snug">${escapeHtml(p.name)}</div>
+      <div class="text-xs font-black text-sky-600">${Number(p.price || 0).toLocaleString()} ل.س</div>
+      ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<div class="text-[10px] font-black ${Number(p.stock) <= 5 ? 'text-rose-600' : 'text-slate-400'}">📦 المتبقي: ${Number(p.stock)}</div>` : ''}
     </div>`;
   };
 
@@ -6299,7 +6722,7 @@ function renderQuickPos() {
     return `
     <div class="flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-2 rounded-xl border border-slate-200">
       <div class="min-w-0 flex-1">
-        <div class="font-extrabold text-slate-800 text-xs truncate">${item.name}</div>
+        <div class="font-extrabold text-slate-800 text-xs truncate">${escapeHtml(item.name)}</div>
         <div class="text-[10px] font-bold text-slate-400">${Number(item.price).toLocaleString()} × ${q} = <span class="text-emerald-600 font-black">${lineTotal.toLocaleString()}</span></div>
       </div>
       <div class="flex items-center gap-1 shrink-0" dir="ltr">
@@ -6342,8 +6765,8 @@ function renderQuickPos() {
     tbody.innerHTML = rowsToShow.map((sale, index) => `
       <tr class="hover:bg-slate-50/80 transition">
         <td class="p-3 sm:p-4 font-mono font-bold text-slate-400">${rowsToShow.length - index}</td>
-        <td class="p-3 sm:p-4 font-bold text-slate-600 whitespace-nowrap">${sale.date}</td>
-        <td class="p-3 sm:p-4 font-extrabold text-slate-800">${sale.title}</td>
+        <td class="p-3 sm:p-4 font-bold text-slate-600 whitespace-nowrap">${escapeHtml(sale.date)}</td>
+        <td class="p-3 sm:p-4 font-extrabold text-slate-800">${escapeHtml(sale.title)}</td>
         <td class="p-3 sm:p-4 font-black text-emerald-600 whitespace-nowrap">${formatMoney(sale.amount)}</td>
         <td class="p-3 sm:p-4 text-center">
           <button onclick="deleteQuickPosSale(${sale.id})" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1 rounded-lg text-xs font-bold transition">
@@ -6403,6 +6826,7 @@ function setPosCartQty(idx, rawVal) {
 function deleteQuickPosSale(saleId) {
   if (!canWrite(false)) return;
   if (!confirm('هل تريد حذف هذه الفاتورة من سجل مبيعات الكافيه؟')) return;
+  appState.deletedDailyIds = Array.from(new Set([...(appState.deletedDailyIds || []).map(String), String(saleId)])).slice(-250);
   appState.daily = (appState.daily || []).filter(d => d.id !== saleId);
   if (lastQuickPosSale && lastQuickPosSale.id === saleId) lastQuickPosSale = null;
   SoundFX.remove();
@@ -6472,6 +6896,7 @@ function addSocialLink() {
   const label = document.getElementById('socialLabelInput').value.trim();
   const url = document.getElementById('socialUrlInput').value.trim();
   if (!label || !url) return alert('يرجى إدخال اسم الرابط وعنوانه');
+  if (!/^https?:\/\//i.test(url)) return alert('يرجى إدخال رابط يبدأ بـ https:// أو http://');
   appState.socialLinks.push({ id: Date.now(), platform, label, url });
   document.getElementById('socialLabelInput').value = '';
   document.getElementById('socialUrlInput').value = '';
@@ -6616,7 +7041,7 @@ function renderCustomerPageControls() {
     </div>
   `).join('');
 
-  document.getElementById('socialLinksAdminList').innerHTML = (appState.socialLinks || []).map(l => `
+  document.getElementById('socialLinksAdminList').innerHTML = (appState.socialLinks || []).filter(l => isSafeUrl(l.url)).map(l => `
     <div class="p-2.5 rounded-xl border bg-slate-50 flex justify-between items-center text-xs">
       <div>
         <span class="font-extrabold text-slate-800">${escapeHtml(l.label)}</span>
@@ -7091,7 +7516,7 @@ function populateReportModal(summaryObj, isArchivedView = false) {
     detailBox.classList.remove('hidden');
     detailList.innerHTML = wdItems.map(w => `
       <div class="flex items-center justify-between bg-white/90 px-2.5 py-1.5 rounded-lg border border-rose-100">
-        <span class="font-bold text-slate-700">${w.title} <span class="text-[10px] text-slate-400">(${w.category})</span></span>
+        <span class="font-bold text-slate-700">${escapeHtml(w.title)} <span class="text-[10px] text-slate-400">(${escapeHtml(w.category)})</span></span>
         <span class="font-black text-rose-600 shrink-0">− ${formatMoney(w.amount)}</span>
       </div>
     `).join('');
@@ -7157,8 +7582,13 @@ async function saveDailyReportAsImage() {
 
 function resetLiveBoardForNewDay() {
   // Zero out everything on the live screen (active, checked-out, deleted-by-mistake, hall-deleted, hall booking, POS cart)
+  const wipedIds = (appState.sessions || []).map(s => s && s.id).filter(id => id != null).map(String);
+  if (wipedIds.length > 0) {
+    appState.deletedSessionIds = Array.from(new Set([...(appState.deletedSessionIds || []).map(String), ...wipedIds])).slice(-250);
+  }
   appState.sessions = [];
   appState.hallSession = null;
+  appState.hallSessionEndedAt = getTrueNow();
   if (typeof posCart !== 'undefined') posCart = [];
   const lastPos = document.getElementById('lastSoldPosCard');
   if (lastPos) lastPos.classList.add('hidden');
@@ -7257,9 +7687,16 @@ function adminDeleteClosedDay(reportId) {
   const found = (appState.closedDays || []).find(r => r.id === reportId);
   if (!found) return;
   if (!confirm(`⚠️ حذف يومية مؤرشفة (صلاحية المدير الكامل):\nهل تريد حذف تقرير يومية (${found.displayDate}) نهائياً مع جميع حركاتها ومسحوباتها وإنقاص مبلغها من صافي الصندوق؟`)) return;
+  appState.deletedClosedDayIds = Array.from(new Set([...(appState.deletedClosedDayIds || []).map(String), String(reportId)])).slice(-100);
   appState.closedDays = (appState.closedDays || []).filter(r => r.id !== reportId);
   if (found.isoDate) {
     const hasScopedItems = (appState.daily || []).some(d => d.closedReportId === reportId) || (appState.withdrawals || []).some(w => w.closedReportId === reportId);
+    const removedDailyIds = (appState.daily || [])
+      .filter(d => hasScopedItems ? d.closedReportId === reportId : d.isoDate === found.isoDate)
+      .map(d => String(d.id));
+    if (removedDailyIds.length > 0) {
+      appState.deletedDailyIds = Array.from(new Set([...(appState.deletedDailyIds || []).map(String), ...removedDailyIds])).slice(-250);
+    }
     if (hasScopedItems) {
       appState.daily = (appState.daily || []).filter(d => d.closedReportId !== reportId);
       appState.withdrawals = (appState.withdrawals || []).filter(w => w.closedReportId !== reportId);
@@ -7278,6 +7715,7 @@ function adminDeleteDailyTx(txId) {
   const found = (appState.daily || []).find(d => d.id === txId);
   if (!found) return;
   if (!confirm(`⚠️ حذف حركة مالية (صلاحية المدير الكامل):\nهل تريد حذف "${found.title}" (${formatMoney(found.amount)}) نهائياً من السجل والصندوق؟`)) return;
+  appState.deletedDailyIds = Array.from(new Set([...(appState.deletedDailyIds || []).map(String), String(txId)])).slice(-250);
   appState.daily = (appState.daily || []).filter(d => d.id !== txId);
   SoundFX.remove();
   pushStateToCloud();
@@ -7340,12 +7778,12 @@ function renderAnalyticsCards() {
     <div class="space-y-1.5">
       <p class="font-extrabold text-slate-600">☕ الأكثر طلباً ومبيعاً:</p>
       <div class="flex flex-wrap gap-1.5">
-        ${topProds.map(([n, c], i) => `<span class="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl font-black">#${i + 1} ${n} (${c})</span>`).join('') || '<span class="text-slate-400 font-bold">لا توجد مبيعات مسجلة بعد</span>'}
+        ${topProds.map(([n, c], i) => `<span class="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl font-black">#${i + 1} ${escapeHtml(n)} (${c})</span>`).join('') || '<span class="text-slate-400 font-bold">لا توجد مبيعات مسجلة بعد</span>'}
       </div>
       ${lowStockProds.length > 0 ? `
         <p class="font-extrabold text-rose-600 pt-1">📦 تنبيه نقص مخزون (5 أو أقل):</p>
         <div class="flex flex-wrap gap-1.5">
-          ${lowStockProds.map(p => `<span class="bg-rose-50 text-rose-700 border border-rose-200 px-2.5 py-1 rounded-xl font-black">${p.icon} ${p.name}: متبقي ${p.stock}</span>`).join('')}
+          ${lowStockProds.map(p => `<span class="bg-rose-50 text-rose-700 border border-rose-200 px-2.5 py-1 rounded-xl font-black">${escapeHtml(p.icon)} ${escapeHtml(p.name)}: متبقي ${Number(p.stock)}</span>`).join('')}
         </div>
       ` : ''}
     </div>
@@ -7417,12 +7855,12 @@ function renderReportsTab() {
     <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-3">
       <div>
         <div class="flex justify-between items-center">
-          <span class="text-xs font-black text-sky-700">📅 ${r.displayDate}</span>
-          <span class="text-[11px] text-slate-400">${r.displayTime}</span>
+          <span class="text-xs font-black text-sky-700">📅 ${escapeHtml(r.displayDate)}</span>
+          <span class="text-[11px] text-slate-400">${escapeHtml(r.displayTime)}</span>
         </div>
         <p class="text-lg font-black text-emerald-600 mt-1">الصافي: ${formatMoney(r.grandTotal)}</p>
         ${r.grossTotal != null ? `<p class="text-[11px] font-bold text-slate-600">الدخل الكلي: ${formatMoney(r.grossTotal)} | مسحوب: ${formatMoney(r.withdrawnFromToday || 0)}</p>` : ''}
-        <p class="text-[11px] text-slate-500">عدد الحركات: ${r.txCount} | بواسطة: ${r.closedBy || 'الإدارة'}</p>
+        <p class="text-[11px] text-slate-500">عدد الحركات: ${Number(r.txCount || 0)} | بواسطة: ${escapeHtml(r.closedBy || 'الإدارة')}</p>
       </div>
       <div class="flex items-center gap-1.5">
         <button onclick="viewArchivedReport(${r.id})" class="flex-1 bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 font-bold py-1.5 rounded-xl text-xs transition">
@@ -7435,9 +7873,9 @@ function renderReportsTab() {
 
   document.getElementById('dailyTransactionsBody').innerHTML = (appState.daily || []).map(d => `
     <tr class="hover:bg-slate-50 transition">
-      <td class="p-4 text-xs text-slate-500">${d.date}</td>
-      <td class="p-4"><span class="px-2.5 py-1 rounded-full text-xs font-extrabold bg-sky-50 text-sky-700">${d.type}</span></td>
-      <td class="p-4 font-bold text-slate-800">${d.title}</td>
+      <td class="p-4 text-xs text-slate-500">${escapeHtml(d.date)}</td>
+      <td class="p-4"><span class="px-2.5 py-1 rounded-full text-xs font-extrabold bg-sky-50 text-sky-700">${escapeHtml(d.type)}</span></td>
+      <td class="p-4 font-bold text-slate-800">${escapeHtml(d.title)}</td>
       <td class="p-4 font-black text-emerald-600">${formatMoney(d.amount)}</td>
       <td class="p-4 text-center">
         ${isFullAdmin
@@ -7553,10 +7991,10 @@ function renderSettingsTab() {
   document.getElementById('packagesAdminList').innerHTML = appState.packages.map(p => `
     <div class="p-4 rounded-2xl border bg-slate-50 flex justify-between items-start gap-2">
       <div>
-        <h4 class="font-extrabold text-slate-800 text-sm">${p.name}</h4>
-        <p class="text-xs text-sky-600 font-bold">${p.hours} ساعة • ${p.durationDays || 30} يوم • ${p.price.toLocaleString()} ل.س</p>
+        <h4 class="font-extrabold text-slate-800 text-sm">${escapeHtml(p.name)}</h4>
+        <p class="text-xs text-sky-600 font-bold">${p.hours} ساعة • ${p.durationDays || 30} يوم • ${Number(p.price || 0).toLocaleString()} ل.س</p>
         <p class="text-[11px] text-indigo-700 font-bold mt-0.5">${p.billingMode === 'hour65' ? '⏳ خصم ساعة ساعة (65 د)' : p.billingMode === 'minute' ? '⏱️ خصم بالدقيقة الفعلية' : '⚙️ حسب الإعداد العام'}</p>
-        ${p.freePerk ? `<p class="text-[11px] text-purple-600 font-extrabold mt-0.5">🎁 ${p.freePerk}</p>` : ''}
+        ${p.freePerk ? `<p class="text-[11px] text-purple-600 font-extrabold mt-0.5">🎁 ${escapeHtml(p.freePerk)}</p>` : ''}
       </div>
       <button onclick="deletePackageTemplate(${p.id})" class="text-rose-500 hover:text-rose-700 font-bold text-xs">حذف</button>
     </div>
@@ -7578,8 +8016,8 @@ function renderSettingsTab() {
               <div class="flex items-start justify-between gap-2">
                 <div>
                   <span class="inline-block bg-slate-200 text-slate-700 font-mono text-[10px] font-black px-1.5 py-0.5 rounded ml-1">#${idx + 1}</span>
-                  <span class="font-bold text-sm text-slate-800">${p.icon} ${p.name}</span>
-                  <p class="text-xs text-emerald-600 font-extrabold mt-0.5">${p.price.toLocaleString()} ل.س ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<span class="mr-1 px-1.5 py-0.5 rounded text-[10px] ${Number(p.stock) <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'}">📦 ${p.stock}</span>` : ''}</p>
+                  <span class="font-bold text-sm text-slate-800">${escapeHtml(p.icon)} ${escapeHtml(p.name)}</span>
+                  <p class="text-xs text-emerald-600 font-extrabold mt-0.5">${Number(p.price || 0).toLocaleString()} ل.س ${(p.stock !== undefined && p.stock !== null && p.stock !== '') ? `<span class="mr-1 px-1.5 py-0.5 rounded text-[10px] ${Number(p.stock) <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'}">📦 ${Number(p.stock)}</span>` : ''}</p>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
                   <button onclick="moveProductItem(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="تقديم للأعلى / اليمين"
@@ -7609,8 +8047,8 @@ function renderSettingsTab() {
       <div class="p-4 rounded-2xl border bg-slate-50 flex justify-between items-center">
         <div>
           <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${rl.cls}">${rl.text}</span>
-          <h4 class="font-extrabold text-slate-800 text-sm mt-1">${u.label}</h4>
-          <p class="text-xs text-slate-500 font-mono" dir="ltr">User: ${u.username} | 🔒 مشفر SHA-256</p>
+          <h4 class="font-extrabold text-slate-800 text-sm mt-1">${escapeHtml(u.label)}</h4>
+          <p class="text-xs text-slate-500 font-mono" dir="ltr">User: ${escapeHtml(u.username)} | 🔒 مشفر SHA-256</p>
         </div>
         <button onclick="deleteSystemUser(${u.id})" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-3 py-1 rounded-xl font-bold text-xs transition">🗑️ حذف</button>
       </div>
@@ -7886,8 +8324,8 @@ function renderLiveSessions() {
         <div onclick="openSessionDetail(${s.id})" class="cursor-pointer bg-slate-100/90 p-5 rounded-3xl border-2 border-dashed border-slate-400 shadow-sm card-hover space-y-3 relative opacity-90">
           <div class="flex justify-between items-start gap-2">
             <div>
-              <span class="text-[11px] font-mono font-extrabold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700">${s.customerCode}</span>
-              <h3 class="text-lg font-black text-slate-700 line-through mt-1">${s.customerName}</h3>
+              <span class="text-[11px] font-mono font-extrabold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700">${escapeHtml(s.customerCode)}</span>
+              <h3 class="text-lg font-black text-slate-700 line-through mt-1">${escapeHtml(s.customerName)}</h3>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               <span class="bg-slate-800 text-amber-300 text-xs font-black px-3 py-1 rounded-xl shadow-sm">
@@ -7897,7 +8335,7 @@ function renderLiveSessions() {
             </div>
           </div>
           <div class="bg-slate-700 text-white rounded-2xl p-3 flex items-center justify-between text-xs">
-            <span class="text-slate-300 font-bold">المدة الملغاة: <b class="font-mono text-white">${s.finalDuration || '--:--'}</b></span>
+            <span class="text-slate-300 font-bold">المدة الملغاة: <b class="font-mono text-white">${escapeHtml(s.finalDuration || '--:--')}</b></span>
             <span class="font-black text-amber-300">0 ل.س (ملغاة بالخطأ)</span>
           </div>
           <div class="flex justify-between items-center text-[11px] text-slate-600 font-bold">
@@ -7927,8 +8365,8 @@ function renderLiveSessions() {
         <div onclick="openSessionDetail(${s.id})" class="cursor-pointer bg-rose-50/90 p-5 rounded-3xl border-2 border-rose-300 shadow-sm card-hover space-y-3 relative">
           <div class="flex justify-between items-start gap-2">
             <div>
-              <span class="text-[11px] font-mono font-extrabold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700">${s.customerCode}</span>
-              <h3 class="text-lg font-black text-rose-950 mt-1">${s.customerName}</h3>
+              <span class="text-[11px] font-mono font-extrabold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700">${escapeHtml(s.customerCode)}</span>
+              <h3 class="text-lg font-black text-rose-950 mt-1">${escapeHtml(s.customerName)}</h3>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               <span class="bg-rose-600 text-white text-xs font-extrabold px-3 py-1 rounded-xl shadow-sm">
@@ -7938,7 +8376,7 @@ function renderLiveSessions() {
             </div>
           </div>
           <div class="bg-rose-900/90 text-white rounded-2xl p-3 flex items-center justify-between text-xs">
-            <span class="text-rose-200 font-bold">المدة: <b class="font-mono text-white">${s.finalDuration || '--:--'}</b></span>
+            <span class="text-rose-200 font-bold">المدة: <b class="font-mono text-white">${escapeHtml(s.finalDuration || '--:--')}</b></span>
             <span class="font-black text-rose-100">المقبوض: ${formatMoney(s.finalAmount)}</span>
           </div>
           <div class="flex justify-between items-center text-[11px] text-rose-700 font-bold gap-2">
@@ -7959,14 +8397,14 @@ function renderLiveSessions() {
     const subAlert = bill.isSub ? getSubAlertStatus(bill.sub, now) : null;
     const subBadgeHtml = bill.isSub ? `
       <div id="subinfo-${s.id}" class="${subAlert ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-indigo-50 border-indigo-200 text-indigo-800'} border rounded-xl px-3 py-1.5 text-[11px] font-extrabold flex flex-wrap items-center justify-between gap-1">
-        <span>${subAlert ? '⚠️ ' : '🎫 '}${bill.sub.packageName}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span>
+        <span>${subAlert ? '⚠️ ' : '🎫 '}${escapeHtml(bill.sub.packageName)}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span>
         <span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>
       </div>
     ` : '';
     const extraMetaHtml = (custObj && (custObj.notes || (custObj.debtBalance || 0) > 0)) ? `
       <div class="flex flex-wrap gap-1.5 text-[10px] font-black">
         ${(custObj.debtBalance || 0) > 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-lg">📒 ذمة: ${formatMoney(custObj.debtBalance)}</span>` : ''}
-        ${custObj.notes ? `<span class="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-lg">📝 ${custObj.notes}</span>` : ''}
+        ${custObj.notes ? `<span class="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-lg">📝 ${escapeHtml(custObj.notes)}</span>` : ''}
       </div>
     ` : '';
     return `
@@ -7974,11 +8412,11 @@ function renderLiveSessions() {
         <div class="flex justify-between items-start gap-2">
           <div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-[11px] font-mono font-extrabold px-2.5 py-0.5 rounded-full ${bill.isSub ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-50 text-sky-600'}">${s.customerCode}</span>
-              ${s.seat ? `<span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">🪑 ${s.seat}</span>` : ''}
+              <span class="text-[11px] font-mono font-extrabold px-2.5 py-0.5 rounded-full ${bill.isSub ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-50 text-sky-600'}">${escapeHtml(s.customerCode)}</span>
+              ${s.seat ? `<span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">🪑 ${escapeHtml(s.seat)}</span>` : ''}
               ${s.isPaused ? `<span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-200 text-amber-900">⏸️ استراحة</span>` : ''}
             </div>
-            <h3 class="text-lg font-black text-slate-800 mt-1">${s.customerName}</h3>
+            <h3 class="text-lg font-black text-slate-800 mt-1">${escapeHtml(s.customerName)}</h3>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <span id="cost-${s.id}" class="${bill.isSub ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'} text-xs font-extrabold px-3 py-1 rounded-xl border">
@@ -8168,16 +8606,16 @@ function renderCashboxTab() {
   if (tbody) {
     tbody.innerHTML = filtered.map(w => `
       <tr class="hover:bg-slate-50 transition">
-        <td class="p-3 sm:p-4 text-xs font-mono text-slate-500">${w.date}</td>
+        <td class="p-3 sm:p-4 text-xs font-mono text-slate-500">${escapeHtml(w.date)}</td>
         <td class="p-3 sm:p-4">
           <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold ${w.source === 'today' ? 'bg-sky-100 text-sky-800' : 'bg-indigo-100 text-indigo-800'}">
             ${w.source === 'today' ? '📅 من دخل اليوم' : '🏦 من الصندوق العام'}
           </span>
         </td>
-        <td class="p-3 sm:p-4 text-xs font-extrabold text-slate-700">${w.category}</td>
-        <td class="p-3 sm:p-4 font-bold text-slate-800">${w.title}</td>
+        <td class="p-3 sm:p-4 text-xs font-extrabold text-slate-700">${escapeHtml(w.category)}</td>
+        <td class="p-3 sm:p-4 font-bold text-slate-800">${escapeHtml(w.title)}</td>
         <td class="p-3 sm:p-4 font-black text-rose-600">− ${formatMoney(w.amount)}</td>
-        <td class="p-3 sm:p-4 text-xs font-bold text-slate-500">${w.by || 'المدير'}</td>
+        <td class="p-3 sm:p-4 text-xs font-bold text-slate-500">${escapeHtml(w.by || 'المدير')}</td>
         <td class="p-3 sm:p-4 text-center">
           ${isFullAdmin
             ? `<div class="flex items-center justify-center gap-1.5">
@@ -8232,7 +8670,7 @@ setInterval(() => {
     if (bill.isSub) {
       const subEl = document.getElementById(`subinfo-${s.id}`);
       if (subEl) {
-        subEl.innerHTML = `<span>🎫 ${bill.sub.packageName}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span><span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>`;
+        subEl.innerHTML = `<span>🎫 ${escapeHtml(bill.sub.packageName)}${bill.sub.isShared ? ' 👥×' + bill.peopleCount : ''} (فيها: ${bill.sub.remainingHours} س)</span><span class="text-rose-600">ينسحب: ${bill.deductHours} س | يبقى: ${bill.afterHours} س</span>`;
       }
     }
   });
@@ -8284,27 +8722,38 @@ document.addEventListener('visibilitychange', () => {
 // Initial Boot
 window.addEventListener('DOMContentLoaded', async () => {
   updateSoundToggleUI();
-  const cached = localStorage.getItem('qc_admin_state');
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached);
-      const localInit = isCloudDataInitialized(parsed);
-      const cachedArchivedBefore = Number(parsed.sessionsArchivedBeforeTs) || 0;
-      const cachedDeletedSet = new Set((parsed.deletedSessionIds || []).map(String));
-      appState = {
-        ...appState,
-        ...parsed,
-        listsInitialized: localInit || !!appState.listsInitialized,
-        sessionsArchivedBeforeTs: cachedArchivedBefore,
-        deletedSessionIds: Array.from(cachedDeletedSet),
-        sessions: mergeSessionsTwoWay([], parsed.sessions || [], cachedDeletedSet, cachedArchivedBefore),
-        loyaltyOffers: reconcileCloudList(parsed.loyaltyOffers, appState.loyaltyOffers, localInit, new Set((parsed.deletedOfferIds || []).map(String))),
-        vipTiers: reconcileCloudList(parsed.vipTiers, appState.vipTiers, localInit, new Set((parsed.deletedVipTierIds || []).map(String))),
-        packages: reconcileCloudList(parsed.packages, appState.packages, localInit),
-        products: reconcileCloudList(parsed.products, appState.products, localInit)
-      };
-    } catch(e) {}
-  }
+      const cached = localStorage.getItem('qc_admin_state');
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          const localInit = isCloudDataInitialized(parsed);
+          const cachedArchivedBefore = Number(parsed.sessionsArchivedBeforeTs) || 0;
+          const cachedDeletedSet = new Set(toArraySafe(parsed.deletedSessionIds).map(String));
+          const cachedDeletedSubSet = new Set(toArraySafe(parsed.deletedSubIds).map(String));
+          const cachedDeletedCustSet = new Set(toArraySafe(parsed.deletedCustomerIds).map(String));
+          appState = {
+            ...appState,
+            ...parsed,
+            listsInitialized: localInit || !!appState.listsInitialized,
+            sessionsArchivedBeforeTs: cachedArchivedBefore,
+            deletedSessionIds: Array.from(cachedDeletedSet),
+            deletedSubIds: Array.from(cachedDeletedSubSet),
+            deletedCustomerIds: Array.from(cachedDeletedCustSet),
+            customers: toArraySafe(parsed.customers).filter(c => !c || c.id == null || !cachedDeletedCustSet.has(String(c.id))),
+            subscriptions: toArraySafe(parsed.subscriptions).filter(s => !s || s.id == null || !cachedDeletedSubSet.has(String(s.id))),
+            daily: toArraySafe(parsed.daily),
+            withdrawals: toArraySafe(parsed.withdrawals),
+            closedDays: toArraySafe(parsed.closedDays),
+            hallReservations: toArraySafe(parsed.hallReservations),
+            feedbacks: toArraySafe(parsed.feedbacks),
+            sessions: mergeSessionsTwoWay([], toArraySafe(parsed.sessions), cachedDeletedSet, cachedArchivedBefore),
+            loyaltyOffers: reconcileCloudList(parsed.loyaltyOffers, appState.loyaltyOffers, localInit, new Set(toArraySafe(parsed.deletedOfferIds).map(String))),
+            vipTiers: reconcileCloudList(parsed.vipTiers, appState.vipTiers, localInit, new Set(toArraySafe(parsed.deletedVipTierIds).map(String))),
+            packages: reconcileCloudList(parsed.packages, appState.packages, localInit),
+            products: reconcileCloudList(parsed.products, appState.products, localInit)
+          };
+        } catch(e) {}
+      }
   const savedUser = sessionStorage.getItem('qc_logged_user');
   if (savedUser) {
     try {
@@ -8610,8 +9059,8 @@ function renderHeaderCustomerSuggestions(rawQuery) {
   }
 
   box.innerHTML = matches.map(c => {
-    const activeSess = (appState.sessions || []).find(s => s.customerId === c.id && !s.checkedOut);
-    const hasSub = (appState.subscriptions || []).some(s => s.customerId === c.id && Number(s.remainingHours) > 0 && (!s.expiresAt || s.expiresAt > getTrueNow()));
+    const activeSess = (appState.sessions || []).find(s => String(s.customerId) === String(c.id) && !s.checkedOut);
+    const hasSub = (appState.subscriptions || []).some(s => String(s.customerId) === String(c.id) && Number(s.remainingHours) > 0 && (!s.expiresAt || Number(s.expiresAt) > getTrueNow()));
     return `
       <button type="button" onclick="selectHeaderCustomerForCheckIn('${escapeHtml(String(c.code).replace(/'/g, ''))}')"
         class="w-full px-3.5 py-2.5 hover:bg-sky-50 text-right flex items-center justify-between gap-2 transition">
